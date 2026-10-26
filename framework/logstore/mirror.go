@@ -2,8 +2,12 @@ package logstore
 
 import (
 	"context"
+	"fmt"
 	"hash/fnv"
+	"net"
+	"net/url"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -311,4 +315,119 @@ func (m *objectMirror) close(ctx context.Context) {
 			m.logger.Warn("objectstore mirror: error closing store for route %s: %v", route.name, err)
 		}
 	}
+}
+
+// openMirrorRoutes opens and pings each route's store. A route whose bucket
+// cannot be reached fails startup, as the primary object store does, and
+// closes the stores already opened.
+func openMirrorRoutes(ctx context.Context, routes []ObjectStorageRoute, logger schemas.Logger) ([]*mirrorRoute, error) {
+	opened := make([]*mirrorRoute, 0, len(routes))
+	closeOpened := func() {
+		for _, route := range opened {
+			_ = route.store.Close()
+		}
+	}
+	for _, cfg := range routes {
+		store, err := objectstore.NewObjectStore(ctx, cfg.ObjectStorage, logger)
+		if err != nil {
+			closeOpened()
+			return nil, fmt.Errorf("object storage route %q: %w", cfg.Name, err)
+		}
+		if err := store.Ping(ctx); err != nil {
+			_ = store.Close()
+			closeOpened()
+			return nil, fmt.Errorf("object storage route %q: ping: %w", cfg.Name, err)
+		}
+		opened = append(opened, newMirrorRoute(cfg.Name, cfg.Match, store, cfg.ObjectStorage))
+	}
+	return opened, nil
+}
+
+// validateRouteDestinations rejects a route that writes where the primary
+// object store does: same store type, bucket, service and key prefix. Both
+// would use the same object keys on separate queues, so a route copy could
+// replace a newer primary object. The object format is not compared: reads
+// fall back to the other format's key, so the two would still collide.
+func validateRouteDestinations(primary *objectstore.Config, routes []ObjectStorageRoute) error {
+	if primary == nil {
+		return nil
+	}
+	for _, route := range routes {
+		cfg := route.ObjectStorage
+		// Azure trims the container name before use, so a padded name is the same bucket.
+		if cfg == nil || cfg.Type != primary.Type || strings.TrimSpace(cfg.Bucket.GetValue()) != strings.TrimSpace(primary.Bucket.GetValue()) {
+			continue
+		}
+		if storeService(cfg) != storeService(primary) {
+			continue
+		}
+		if strings.Trim(cfg.GetPrefix(), "/") != strings.Trim(primary.GetPrefix(), "/") {
+			continue
+		}
+		return fmt.Errorf("object storage route %q uses the same bucket and prefix as object_storage; give the route its own prefix or bucket", route.Name)
+	}
+	return nil
+}
+
+// storeService identifies the service a store's bucket lives in, so two
+// spellings of one service compare equal. For Azure that is the storage
+// account: a container name is unique only inside one account, and a
+// connection string names the account without an endpoint.
+func storeService(cfg *objectstore.Config) string {
+	if cfg.Type == objectstore.StoreTypeAzure && cfg.ConnectionString != nil {
+		connectionString := cfg.ConnectionString.GetValue()
+		serviceURL, err := objectstore.AzureServiceURL(connectionString)
+		if err != nil {
+			// Startup rejects this string later; until then it only equals itself.
+			return "connection_string:" + connectionString
+		}
+		return normalizeEndpoint(serviceURL)
+	}
+	endpoint := cfg.Endpoint.GetValue()
+	if cfg.Type == objectstore.StoreTypeS3 && isAWSEndpoint(endpoint) {
+		// AWS bucket names are unique across its regions and endpoint kinds, so
+		// every AWS endpoint, like no endpoint at all, is the one service.
+		return ""
+	}
+	return normalizeEndpoint(endpoint)
+}
+
+// isAWSEndpoint reports whether an endpoint URL names a host AWS serves: a
+// regional, dual-stack, FIPS or VPC endpoint. A bucket name on two of them is
+// the same bucket. The China and GovCloud partitions have their own bucket
+// namespaces and are not told apart: a route that shares a bucket name and
+// prefix with the primary across partitions is rejected too, and is fixed
+// with its own prefix.
+func isAWSEndpoint(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	return strings.HasSuffix(host, ".amazonaws.com") || strings.HasSuffix(host, ".amazonaws.com.cn")
+}
+
+// normalizeEndpoint writes an endpoint URL one way: scheme and host in lower
+// case, without the scheme's default port, a trailing slash, or a query (an
+// Azure SAS token rides there). A value that is not an absolute URL is
+// compared as written.
+func normalizeEndpoint(raw string) string {
+	raw = strings.TrimSpace(raw)
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return strings.TrimRight(raw, "/")
+	}
+	scheme := strings.ToLower(u.Scheme)
+	host := strings.ToLower(u.Hostname())
+	port := u.Port()
+	if (scheme == "https" && port == "443") || (scheme == "http" && port == "80") {
+		port = ""
+	}
+	switch {
+	case port != "":
+		host = net.JoinHostPort(host, port)
+	case strings.Contains(host, ":"):
+		host = "[" + host + "]" // an IPv6 literal keeps its brackets
+	}
+	return scheme + "://" + host + strings.TrimRight(u.Path, "/")
 }
