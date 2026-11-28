@@ -1133,7 +1133,7 @@ func (h *ConfigHandler) updateConfig(ctx *fasthttp.RequestCtx) {
 			ForceReasoningOnlyModelsToResponses: newCompat.ForceReasoningOnlyModelsToResponses,
 			ConvertDecisionToResponses:          newCompat.ConvertDecisionToResponses,
 		}
-		if err := h.pluginManager.ReloadPlugin(ctx, compat.PluginName, nil, compatCfg, nil, nil); err != nil {
+		if err := h.pluginManager.ReloadPluginFromSource(ctx, compat.PluginName, nil, compatCfg, nil, nil); err != nil {
 			logger.Warn("failed to load compat plugin: %v", err)
 			if rollbackErr := h.store.ConfigStore.UpdateClientConfig(ctx, currentConfig); rollbackErr != nil {
 				lib.RecordAuditChange(ctx, "config.updated", "config", "client_config", "client_config", before, updatedConfig.Redacted())
