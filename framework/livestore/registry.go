@@ -5,8 +5,10 @@ import (
 	"context"
 	"slices"
 	"strings"
+	"sync/atomic"
 
 	"github.com/maximhq/bifrost/core/schemas"
+	"github.com/maximhq/bifrost/framework/configstore"
 	"github.com/maximhq/bifrost/framework/configstore/tables"
 	"github.com/maximhq/bifrost/framework/livestore/registry"
 	"gorm.io/gorm"
@@ -71,6 +73,19 @@ const (
 // KindGrantSet names the interned grant sets: what keys may use, stored once per content.
 const KindGrantSet Kind = "grant_set"
 
+// Settings kinds: each holds one record, under registry.SettingsID, built from the rows the
+// config store keeps the settings in. Client settings carry the MCP settings among their columns.
+const (
+	KindClientSettings     Kind = "client_settings"
+	KindFrameworkSettings  Kind = "framework_settings"
+	KindProxySettings      Kind = "proxy_settings"
+	KindAuthSettings       Kind = "auth_settings"
+	KindComplexitySettings Kind = "complexity_settings"
+)
+
+// SettingsID is the ID of the one record each settings kind holds.
+const SettingsID = registry.SettingsID
+
 // Collections holds the typed collection of each config store table the live store loads. New
 // registers every one of them, so a reader takes them from Store.Collections. The record types and
 // the reads that load them are in the registry package.
@@ -100,6 +115,13 @@ type Collections struct {
 	// PromptVersions holds every prompt version, by prompt and number and as each prompt's latest;
 	// a prompt's refresh re-reads its versions and its removal removes them.
 	PromptVersions *Collection[registry.PromptVersion]
+	// The settings kinds, one record each (see KindClientSettings). Readers on the request path
+	// read them through Views.Settings, which needs no lock.
+	ClientSettings     *Collection[configstore.ClientConfig]
+	FrameworkSettings  *Collection[tables.TableFrameworkConfig]
+	ProxySettings      *Collection[tables.GlobalProxyConfig]
+	AuthSettings       *Collection[configstore.AuthConfig]
+	ComplexitySettings *Collection[configstore.ComplexityAnalyzerConfig]
 	// grantSets holds the grant set of every key, once per content; VirtualKey.Grants holds the
 	// key's shared copy.
 	grantSets *Interned[registry.GrantSet]
@@ -155,6 +177,44 @@ type Views struct {
 	// provider with no keys has no entry. The slice is shared by every reader and must not be
 	// changed. Get allocates nothing.
 	ProviderKeyLists *Table[string, *[]schemas.Key]
+	// Settings holds the record of each settings kind, for readers that read settings on every
+	// request.
+	Settings *SettingsViews
+}
+
+// SettingsViews holds the record of each settings kind as a Single, which a subscriber on the
+// kind's collection registered by New keeps equal to the collection's record.
+type SettingsViews struct {
+	Client     *Single[configstore.ClientConfig]
+	Framework  *Single[tables.TableFrameworkConfig]
+	Proxy      *Single[tables.GlobalProxyConfig]
+	Auth       *Single[configstore.AuthConfig]
+	Complexity *Single[configstore.ComplexityAnalyzerConfig]
+}
+
+// Single holds the one record of a settings kind behind an atomic pointer, so a read takes no
+// lock and allocates nothing: the request path reads settings on every request, where a
+// collection's sharded map would add a lock per read. It is derived from the kind's collection
+// alone: the subscriber that keeps it current runs before any other subscriber of the kind, so it
+// holds the record once LoadAll, LoadRecords or a Refresh has published it, and nothing after the
+// record is removed. The record is shared and must not be changed.
+type Single[T any] struct {
+	rec atomic.Pointer[T]
+}
+
+// Get returns the kind's record, or nil when it has none.
+func (v *Single[T]) Get() *T {
+	return v.rec.Load()
+}
+
+// follow keeps v equal to the record of c, which holds at most one: every change replaces it,
+// with nil once the record is removed.
+func (v *Single[T]) follow(c *Collection[T]) {
+	c.Subscribe(func(_ context.Context, changes []Change[T]) {
+		for _, ch := range changes {
+			v.rec.Store(ch.New)
+		}
+	})
 }
 
 // New returns a store with a collection registered for each config store table and the views
@@ -177,9 +237,24 @@ func New(opts ...StoreOption) (*Store, error) {
 	if err := s.addTable(providerKeyListsTable, lists, KindProvider); err != nil {
 		return nil, err
 	}
-	s.Views = &Views{ProviderKeyLists: lists}
+	s.Views = &Views{ProviderKeyLists: lists, Settings: followSettings(cols)}
 	cols.ProviderKeys.Subscribe(s.rebuildProviderKeyLists)
 	return s, nil
+}
+
+// followSettings returns the settings views of cols, each kept current by its collection.
+func followSettings(cols *Collections) *SettingsViews {
+	v := &SettingsViews{
+		Client: &Single[configstore.ClientConfig]{}, Framework: &Single[tables.TableFrameworkConfig]{},
+		Proxy: &Single[tables.GlobalProxyConfig]{}, Auth: &Single[configstore.AuthConfig]{},
+		Complexity: &Single[configstore.ComplexityAnalyzerConfig]{},
+	}
+	v.Client.follow(cols.ClientSettings)
+	v.Framework.follow(cols.FrameworkSettings)
+	v.Proxy.follow(cols.ProxySettings)
+	v.Auth.follow(cols.AuthSettings)
+	v.Complexity.follow(cols.ComplexitySettings)
+	return v
 }
 
 // StoreOption configures the store New returns.
@@ -368,7 +443,39 @@ func registerCollections(s *Store, o *storeOptions) (*Collections, error) {
 	); err != nil {
 		return nil, err
 	}
+	if err := registerSettings(s, c); err != nil {
+		return nil, err
+	}
 	return c, nil
+}
+
+// registerSettings registers the settings kinds on s, each loaded by the config store's read of
+// its rows. A loader reads; it never writes a row, so a kind with nothing stored has no record.
+func registerSettings(s *Store, c *Collections) error {
+	var err error
+	if c.ClientSettings, err = registerSettingsKind(s, KindClientSettings, registry.ReadClientSettings); err != nil {
+		return err
+	}
+	if c.FrameworkSettings, err = registerSettingsKind(s, KindFrameworkSettings, registry.ReadFrameworkSettings); err != nil {
+		return err
+	}
+	if c.ProxySettings, err = registerSettingsKind(s, KindProxySettings, registry.ReadProxySettings); err != nil {
+		return err
+	}
+	if c.AuthSettings, err = registerSettingsKind(s, KindAuthSettings, registry.ReadAuthSettings); err != nil {
+		return err
+	}
+	c.ComplexitySettings, err = registerSettingsKind(s, KindComplexitySettings, registry.ReadComplexitySettings)
+	return err
+}
+
+// registerSettingsKind registers one settings kind on s, its one record read by read.
+func registerSettingsKind[T any](s *Store, kind Kind, read registry.SettingsRead[T]) (*Collection[T], error) {
+	return s.Register(kind, nil, Loader[T]{
+		ID:   registry.SettingsRecordID[T],
+		Page: registry.SettingsPage(read),
+		ByID: registry.SettingsByID(read),
+	})
 }
 
 // rebuildProviderKeyLists is the ProviderKeys subscriber behind Views.ProviderKeyLists. For every

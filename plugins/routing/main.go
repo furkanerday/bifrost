@@ -49,9 +49,10 @@ const noSemanticClassifierLog = "Complexity analysis skipped: no embedding model
 
 // Config is the configuration for the routing plugin
 type Config struct {
-	// ChainMaxDepth caps how many times a chain_rule may re-enter evaluation.
-	// Pointer to live config value; changes are reflected immediately without restart.
-	ChainMaxDepth *int `json:"routing_chain_max_depth"`
+	// ChainMaxDepth reports how many times a chain_rule may re-enter evaluation. It is called on
+	// every chained evaluation, so a settings change applies without a restart; nil means
+	// rules.DefaultChainMaxDepth. Not serialized.
+	ChainMaxDepth func() int `json:"-"`
 	// ComplexityAnalyzerConfig overrides the analyzer defaults. When nil, the persisted
 	// config is used, falling back to the built-in defaults.
 	ComplexityAnalyzerConfig *complexity.AnalyzerConfig `json:"complexity_analyzer_config,omitempty"`
@@ -65,14 +66,13 @@ type Config struct {
 	Warm *livestore.Table[string, string] `json:"-"`
 }
 
-// chainMaxDepthOrDefault resolves the configured chain depth, falling back to the default.
-// The pointer is kept live so a config edit takes effect without a restart.
-func (c *Config) chainMaxDepthOrDefault() *int {
+// chainMaxDepthOrDefault returns the reader of the configured chain depth, or one that reports the
+// default when none is configured.
+func (c *Config) chainMaxDepthOrDefault() func() int {
 	if c != nil && c.ChainMaxDepth != nil {
 		return c.ChainMaxDepth
 	}
-	defaultDepth := rules.DefaultChainMaxDepth
-	return &defaultDepth
+	return func() int { return rules.DefaultChainMaxDepth }
 }
 
 // RoutingPlugin evaluates routing rules for every request.

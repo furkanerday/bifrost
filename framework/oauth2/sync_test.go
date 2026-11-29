@@ -46,7 +46,6 @@ type testConfigStore struct {
 	oauthConfigs map[string]*tables.TableOauthConfig
 	oauthTokens  map[string]*tables.TableMCPOauthToken
 	oauthFlows   map[string]*tables.TableMCPOauthFlow
-	clientConfig *configstore.ClientConfig
 	mcpClients   map[string]*schemas.MCPClientConfig
 	locks        map[string]tables.TableDistributedLock
 }
@@ -268,15 +267,6 @@ func (s *testConfigStore) MarkTokensNeedsReauthByConfigID(_ context.Context, oau
 		}
 	}
 	return nil
-}
-
-func (s *testConfigStore) GetClientConfig(_ context.Context) (*configstore.ClientConfig, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.clientConfig == nil {
-		return nil, nil
-	}
-	return bifrost.Ptr(*s.clientConfig), nil
 }
 
 func (s *testConfigStore) GetExpiringOauthTokens(_ context.Context, before time.Time, authModes []string) ([]*tables.TableMCPOauthToken, error) {
@@ -586,17 +576,19 @@ func TestTokenRefreshWorker_DefaultAuthModes_ExcludesUserModeTokens(t *testing.T
 	assert.Equal(t, "old-user-access-token", userToken.AccessToken, "user-mode token must not be picked up under the default auth modes")
 }
 
-func TestMCPTempTokenAuthEnabled(t *testing.T) {
-	store := newTestConfigStore()
-	provider := newCachingProvider(t, store, bifrost.NewDefaultLogger(schemas.LogLevelError))
+// TestMCPTempTokenAuthEnabledFollowsTheSettingsReader checks that the temp-token setting is what the
+// provider's settings reader returns on each call, off without a reader, and never read from the
+// config store, whose test double has no client settings to read.
+func TestMCPTempTokenAuthEnabledFollowsTheSettingsReader(t *testing.T) {
+	assert.False(t, newCachingProvider(t, newTestConfigStore(), bifrost.NewDefaultLogger(schemas.LogLevelError)).mcpTempTokenAuthEnabled())
 
-	assert.False(t, provider.mcpTempTokenAuthEnabled(context.Background()))
+	enabled := false
+	provider, err := NewOAuth2Provider(newTestConfigStore(), testLiveStore(t), func() bool { return enabled }, bifrost.NewDefaultLogger(schemas.LogLevelError))
+	require.NoError(t, err)
+	assert.False(t, provider.mcpTempTokenAuthEnabled())
 
-	store.clientConfig = &configstore.ClientConfig{}
-	assert.False(t, provider.mcpTempTokenAuthEnabled(context.Background()))
-
-	store.clientConfig.MCPEnableTempTokenAuth = true
-	assert.True(t, provider.mcpTempTokenAuthEnabled(context.Background()))
+	enabled = true
+	assert.True(t, provider.mcpTempTokenAuthEnabled(), "a change to the setting applies to the next call")
 }
 
 func TestBuildAuthorizeURLWithPKCE_IncludesResource(t *testing.T) {
@@ -1013,9 +1005,9 @@ func TestRefreshAccessToken_ReplicasSerializeRotatingRefresh(t *testing.T) {
 	server, grant := newRotatingGrantServer(t, "refresh-token", 300*time.Millisecond, views[0].read, views[1].read)
 	_, tokenID := seedFixtures(t, store, server.URL+"/token")
 	logger := bifrost.NewDefaultLogger(schemas.LogLevelError)
-	replicaA, err := NewOAuth2Provider(views[0], testLiveStore(t), logger)
+	replicaA, err := NewOAuth2Provider(views[0], testLiveStore(t), nil, logger)
 	require.NoError(t, err)
-	replicaB, err := NewOAuth2Provider(views[1], testLiveStore(t), logger)
+	replicaB, err := NewOAuth2Provider(views[1], testLiveStore(t), nil, logger)
 	require.NoError(t, err)
 	replicaA.retryBaseDelay, replicaB.retryBaseDelay = time.Millisecond, time.Millisecond
 
@@ -1409,7 +1401,7 @@ func TestInitiateUserOAuthFlow_RecordsTheOriginOfTheLatestSignIn(t *testing.T) {
 	store := newTestConfigStore()
 	oauthConfigID := "user-oauth-config"
 	seedAdminOauthConfig(store, oauthConfigID)
-	provider, err := NewOAuth2Provider(store, testLiveStore(t), bifrost.NewDefaultLogger(schemas.LogLevelError))
+	provider, err := NewOAuth2Provider(store, testLiveStore(t), nil, bifrost.NewDefaultLogger(schemas.LogLevelError))
 	require.NoError(t, err)
 	ctx := schemas.NewBifrostContext(context.Background(), schemas.NoDeadline)
 	ctx.SetValue(schemas.BifrostContextKeyUserID, "alice")
@@ -1581,7 +1573,7 @@ func TestPerUserOAuthSweepWorker_GateDecidesEverySweep(t *testing.T) {
 func TestNewOAuth2Provider_RefreshLocksCoversFullRefreshBudget(t *testing.T) {
 	store := newTestConfigStore()
 	logger := bifrost.NewDefaultLogger(schemas.LogLevelError)
-	p, err := NewOAuth2Provider(store, testLiveStore(t), logger)
+	p, err := NewOAuth2Provider(store, testLiveStore(t), nil, logger)
 	require.NoError(t, err)
 	require.NotNil(t, p.refreshLocks, "refreshLocks must be initialised when a configStore is present")
 	assert.GreaterOrEqual(t, p.refreshLocks.MaxWait(), refreshAccessTokenTimeout,

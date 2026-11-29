@@ -41,7 +41,7 @@ func TestListSessions(t *testing.T) {
 
 	t.Run("reports the configured access token TTL", func(t *testing.T) {
 		h := newSessionsHandler(t, &mockOAuth2Store{})
-		h.store.ClientConfig.OAuth2ServerConfig.AccessTokenTTL = 1800
+		h.store.ClientSettings().OAuth2ServerConfig.AccessTokenTTL = 1800
 		ctx := &fasthttp.RequestCtx{}
 		h.listSessions(ctx)
 		require.Equal(t, fasthttp.StatusOK, ctx.Response.StatusCode())
@@ -55,7 +55,7 @@ func TestListSessions(t *testing.T) {
 
 	t.Run("unset access token TTL reports the default", func(t *testing.T) {
 		h := newSessionsHandler(t, &mockOAuth2Store{})
-		h.store.ClientConfig.OAuth2ServerConfig.AccessTokenTTL = 0
+		h.store.ClientSettings().OAuth2ServerConfig.AccessTokenTTL = 0
 		ctx := &fasthttp.RequestCtx{}
 		h.listSessions(ctx)
 

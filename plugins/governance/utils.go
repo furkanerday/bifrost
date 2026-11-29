@@ -183,7 +183,11 @@ func (p *GovernancePlugin) filterPassthroughModelList(ctx *schemas.BifrostContex
 // Headers are compared case-insensitively (both sides lowercased).
 // Returns a BifrostError with status 400 if any required headers are missing, or nil if all present.
 func (p *GovernancePlugin) validateRequiredHeaders(ctx *schemas.BifrostContext) *schemas.BifrostError {
-	if p.requiredHeaders == nil || len(*p.requiredHeaders) == 0 {
+	if p.requiredHeaders == nil {
+		return nil
+	}
+	required := p.requiredHeaders()
+	if len(required) == 0 {
 		return nil
 	}
 	headers, _ := ctx.Value(schemas.BifrostContextKeyRequestHeaders).(map[string]string)
@@ -191,7 +195,7 @@ func (p *GovernancePlugin) validateRequiredHeaders(ctx *schemas.BifrostContext) 
 		headers = map[string]string{}
 	}
 	var missing []string
-	for _, h := range *p.requiredHeaders {
+	for _, h := range required {
 		if _, ok := headers[strings.ToLower(h)]; !ok {
 			missing = append(missing, h)
 		}

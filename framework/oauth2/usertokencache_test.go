@@ -583,7 +583,7 @@ func newTestGrantCache(t testing.TB) *idjagGrantCache {
 // startup builds it.
 func newCachingProvider(t testing.TB, store configstore.ConfigStore, logger schemas.Logger) *OAuth2Provider {
 	t.Helper()
-	p, err := NewOAuth2Provider(store, testLiveStore(t), logger)
+	p, err := NewOAuth2Provider(store, testLiveStore(t), nil, logger)
 	if err != nil {
 		t.Fatalf("oauth provider: %v", err)
 	}

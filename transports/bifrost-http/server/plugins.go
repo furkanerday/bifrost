@@ -80,8 +80,9 @@ func mergeCustomLabels(clientLabels, pluginLabels []string) []string {
 	return out
 }
 
-// loggingPluginConfig decodes the logging plugin config and sets the fields that come from logs_store. A reload decodes
-// the stored plugin config, which does not carry them, so they are set on every load rather than only at startup.
+// loggingPluginConfig decodes the logging plugin config and sets the fields that come from logs_store and the
+// readers of the client settings it follows. A reload decodes the stored plugin config, which does not carry them, so
+// they are set on every load rather than only at startup.
 func loggingPluginConfig(pluginConfig any, bifrostConfig *lib.Config) (*logging.Config, error) {
 	loggingConfig, err := MarshalPluginConfig[logging.Config](pluginConfig)
 	if err != nil {
@@ -91,8 +92,29 @@ func loggingPluginConfig(pluginConfig any, bifrostConfig *lib.Config) (*logging.
 		loggingConfig.ObjectStorageEnabled = bifrostConfig.LogsStoreConfig != nil &&
 			bifrostConfig.LogsStoreConfig.ObjectStorage != nil
 		loggingConfig.CaptureClientIP = bifrostConfig.ShouldCaptureClientIP()
+		loggingConfig.DisableContentLogging = func() bool { return bifrostConfig.ClientSettings().DisableContentLogging }
+		loggingConfig.RetainContentInObjectStorage = func() bool { return bifrostConfig.ClientSettings().RetainContentInObjectStorage }
+		loggingConfig.LoggingHeaders = func() []string { return bifrostConfig.ClientSettings().LoggingHeaders }
 	}
 	return loggingConfig, nil
+}
+
+// governanceSettingReaders gives cfg the readers of the client settings the governance plugin
+// follows, for each one cfg leaves unset: a reload decodes the stored plugin config, which cannot
+// carry them.
+func governanceSettingReaders(cfg *governance.Config, bifrostConfig *lib.Config) {
+	if cfg.IsVkMandatory == nil {
+		cfg.IsVkMandatory = func() bool { return bifrostConfig.ClientSettings().EnforceAuthOnInference }
+	}
+	if cfg.RequiredHeaders == nil {
+		cfg.RequiredHeaders = func() []string { return bifrostConfig.ClientSettings().RequiredHeaders }
+	}
+	if cfg.DisableAutoToolInject == nil {
+		cfg.DisableAutoToolInject = func() bool { return bifrostConfig.ClientSettings().MCPDisableAutoToolInject }
+	}
+	if cfg.ObjectOwnershipEnforced == nil {
+		cfg.ObjectOwnershipEnforced = bifrostConfig.ShouldEnforceVKObjectOwnership
+	}
 }
 
 // loadBuiltinPlugin instantiates a built-in plugin by name
@@ -123,7 +145,7 @@ func loadBuiltinPlugin(ctx context.Context, name string, pluginConfig any, bifro
 				pluginCustomLabels = extraConfig.CustomLabels
 			}
 		}
-		telConfig.CustomLabels = mergeCustomLabels(bifrostConfig.ClientConfig.PrometheusLabels, pluginCustomLabels)
+		telConfig.CustomLabels = mergeCustomLabels(bifrostConfig.ClientSettings().PrometheusLabels, pluginCustomLabels)
 		return telemetry.Init(telConfig, bifrostConfig.ModelCatalog, logger)
 
 	case prompts.PluginName:
@@ -143,9 +165,10 @@ func loadBuiltinPlugin(ctx context.Context, name string, pluginConfig any, bifro
 			return nil, fmt.Errorf("failed to marshal governance plugin config: %w", err)
 		}
 		// A copy, so the caller's config is left as it was; the log timestamp precision is always
-		// the transport's log store's.
+		// the transport's log store's, and the settings readers the transport's settings.
 		withPrecision := *governanceConfig
 		withPrecision.LogTimestampPrecision = GovernanceLogTimestampPrecision(bifrostConfig)
+		governanceSettingReaders(&withPrecision, bifrostConfig)
 		governancePlugin, err := governance.Init(ctx, &withPrecision, logger, bifrostConfig.ConfigStore,
 			bifrostConfig.LiveStore, bifrostConfig.ModelCatalog, bifrostConfig.MCPCatalog)
 		if err != nil {
@@ -161,6 +184,11 @@ func loadBuiltinPlugin(ctx context.Context, name string, pluginConfig any, bifro
 		}
 		if routingConfig == nil {
 			routingConfig = &routing.Config{}
+		}
+		// A reload decodes the stored plugin config, which cannot carry the reader of the chain
+		// depth setting, so it is set here when the caller leaves it unset.
+		if routingConfig.ChainMaxDepth == nil {
+			routingConfig.ChainMaxDepth = func() int { return bifrostConfig.ClientSettings().RoutingChainMaxDepth }
 		}
 		// Session complexity state uses the same shared session table as
 		// core session routing, and warm coordination its own shared table.
@@ -282,12 +310,9 @@ func (s *BifrostHTTPServer) loadBuiltinPlugins(ctx context.Context) error {
 	s.Config.SetPluginOrderInfo(prompts.PluginName, builtinPlacement, schemas.Ptr(2))
 
 	// 3. Logging (if enabled)
-	if (s.Config.ClientConfig.EnableLogging == nil || *s.Config.ClientConfig.EnableLogging) && s.Config.LogsStore != nil {
-		config := &logging.Config{
-			DisableContentLogging:        &s.Config.ClientConfig.DisableContentLogging,
-			RetainContentInObjectStorage: &s.Config.ClientConfig.RetainContentInObjectStorage,
-			LoggingHeaders:               &s.Config.ClientConfig.LoggingHeaders,
-		}
+	if enableLogging := s.Config.ClientSettings().EnableLogging; (enableLogging == nil || *enableLogging) && s.Config.LogsStore != nil {
+		// loggingPluginConfig gives it the readers of the content and header settings.
+		config := &logging.Config{}
 		if s.Config.LogsStoreConfig != nil {
 			config.Writer = s.Config.LogsStoreConfig.Writer
 			config.CaptureClientIP = s.Config.LogsStoreConfig.CaptureClientIP
@@ -300,13 +325,8 @@ func (s *BifrostHTTPServer) loadBuiltinPlugins(ctx context.Context) error {
 
 	// 4. Governance (if enabled and not enterprise)
 	if ctx.Value(schemas.BifrostContextKeyIsEnterprise) == nil {
-		config := &governance.Config{
-			IsVkMandatory:         &s.Config.ClientConfig.EnforceAuthOnInference,
-			RequiredHeaders:       &s.Config.ClientConfig.RequiredHeaders,
-			DisableAutoToolInject: &s.Config.ClientConfig.MCPDisableAutoToolInject,
-
-			ObjectOwnershipEnforced: s.Config.ShouldEnforceVKObjectOwnership,
-		}
+		// loadBuiltinPlugin gives it the readers of the client settings it follows.
+		config := &governance.Config{}
 		s.registerPluginWithStatus(ctx, governance.PluginName, nil, config, false)
 	} else {
 		s.markPluginDisabled(governance.PluginName)
@@ -317,9 +337,8 @@ func (s *BifrostHTTPServer) loadBuiltinPlugins(ctx context.Context) error {
 	// context, and drives the rest of the routing pipeline itself: it publishes the virtual
 	// key's provider allowlist and load balances its providers once a rule has decided.
 	if s.Config.IsPluginLoaded(s.getGovernancePluginName()) {
-		config := &routing.Config{
-			ChainMaxDepth: &s.Config.ClientConfig.RoutingChainMaxDepth,
-		}
+		// loadBuiltinPlugin gives it the reader of the chain depth setting.
+		config := &routing.Config{}
 		s.registerPluginWithStatus(ctx, routing.PluginName, nil, config, false)
 	} else {
 		s.markPluginDisabled(routing.PluginName)
@@ -345,7 +364,7 @@ func (s *BifrostHTTPServer) loadBuiltinPlugins(ctx context.Context) error {
 	s.Config.SetPluginOrderInfo(semanticcache.PluginName, builtinPlacement, schemas.Ptr(7))
 
 	// 8. Compat (if any compat feature is enabled in ClientConfig)
-	cc := s.Config.ClientConfig.Compat
+	cc := s.Config.ClientSettings().Compat
 	compatCfg := &compat.Config{
 		ConvertTextToChat:                   cc.ConvertTextToChat,
 		ConvertChatToResponses:              cc.ConvertChatToResponses,

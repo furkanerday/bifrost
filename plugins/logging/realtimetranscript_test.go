@@ -264,7 +264,7 @@ func TestRealtimeTranscriptMissingRowAndBackpressure(t *testing.T) {
 // TestRealtimeTranscriptDisabledContent persists no association usable for correction.
 func TestRealtimeTranscriptDisabledContent(t *testing.T) {
 	for _, redacted := range []bool{false, true} {
-		p := &LoggerPlugin{disableContentLogging: schemas.Ptr(!redacted)}
+		p := &LoggerPlugin{disableContentLogging: func() bool { return !redacted }}
 		entry := &logstore.Log{Object: "realtime.turn", MetadataParsed: map[string]interface{}{realtimeInputItemsMetadata: []realtimeInputItem{{ID: "first", Index: 0}}}}
 		ctx := schemas.NewBifrostContext(context.Background(), schemas.NoDeadline)
 		ctx.SetValue(schemas.BifrostContextKeyRealtimeConnectionID, "connection")

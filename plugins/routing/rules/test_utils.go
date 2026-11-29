@@ -256,7 +256,7 @@ func newTestEngine(t testing.TB, chainMaxDepth int) (*TestRules, *Engine, error)
 	if err != nil {
 		return nil, nil, err
 	}
-	engine, err := NewEngine(rules.Store, NewMockGovernanceStore(), NewMockLogger(), &chainMaxDepth)
+	engine, err := NewEngine(rules.Store, NewMockGovernanceStore(), NewMockLogger(), func() int { return chainMaxDepth })
 	if err != nil {
 		return nil, nil, err
 	}

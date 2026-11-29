@@ -185,7 +185,7 @@ func newTelemetryCollector(t *testing.T, status int) *telemetryCollector {
 // collector with an env-backed authorization header.
 func enableTelemetry(t *testing.T, h *clientGatewayEndpoint, collector *telemetryCollector, drop ...string) {
 	t.Setenv("BIFROST_TEST_COLLECTOR_TOKEN", "Bearer collector-token")
-	h.store.ClientConfig.OAuth2ServerConfig.Gateways.ClaudeCode.Telemetry = &configtables.ClientGatewayTelemetryConfig{
+	h.store.ClientSettings().OAuth2ServerConfig.Gateways.ClaudeCode.Telemetry = &configtables.ClientGatewayTelemetryConfig{
 		Enabled: true,
 		Destinations: []configtables.ClientGatewayTelemetryDestination{{
 			Endpoint: schemas.NewSecretVar(collector.server.URL + "/"),

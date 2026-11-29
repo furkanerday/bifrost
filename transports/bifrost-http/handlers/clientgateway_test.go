@@ -18,6 +18,7 @@ import (
 	"github.com/maximhq/bifrost/framework/grant"
 	"github.com/maximhq/bifrost/framework/livestore"
 	"github.com/maximhq/bifrost/transports/v2/bifrost-http/lib"
+	"github.com/maximhq/bifrost/transports/v2/bifrost-http/lib/libtest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/valyala/fasthttp"
@@ -34,8 +35,7 @@ func newClaudeCodeGateway(t testing.TB, enforceAuth bool) (*clientGatewayEndpoin
 	SetLogger(&mockLogger{})
 	store := newRealOAuth2Store(t)
 	cfg := newTestOAuth2Config(t, store, configtables.MCPServerAuthModeHeaders, enforceAuth)
-	cfg.ClientConfig.OAuth2ServerConfig.Gateways = &configtables.ClientGatewaysConfig{ClaudeCode: &configtables.ClaudeCodeGatewayConfig{Enabled: true}}
-	loadGatewayLiveStore(t, cfg)
+	cfg.ClientSettings().OAuth2ServerConfig.Gateways = &configtables.ClientGatewaysConfig{ClaudeCode: &configtables.ClaudeCodeGatewayConfig{Enabled: true}}
 	consent, err := NewOAuth2ConsentHandler(cfg, nil, nil)
 	require.NoError(t, err)
 	return newClientGatewaysForTest(t, cfg).endpoint("claude-code"), consent, store, cfg
@@ -56,13 +56,6 @@ func seedGatewayVK(t testing.TB, cfg *lib.Config, id, value string) *configtable
 func refreshGatewayVK(t testing.TB, cfg *lib.Config, id string) {
 	t.Helper()
 	require.NoError(t, cfg.LiveStore.Refresh(context.Background(), []livestore.Ref{{Kind: livestore.KindVirtualKey, ID: id}}))
-}
-
-// loadGatewayLiveStore loads the live store newTestOAuth2Config attached to cfg from cfg's config
-// store, as boot does, so the gateway resolves the virtual keys the test writes there.
-func loadGatewayLiveStore(t testing.TB, cfg *lib.Config) {
-	t.Helper()
-	require.NoError(t, cfg.LiveStore.LoadAll(context.Background(), cfg.ConfigStore.DB()))
 }
 
 func jsonBody(t *testing.T, ctx *fasthttp.RequestCtx) map[string]any {
@@ -173,8 +166,7 @@ func TestClientGateway_GrantsStayOnTheirGateway(t *testing.T) {
 	SetLogger(&mockLogger{})
 	store := newRealOAuth2Store(t)
 	cfg := newTestOAuth2Config(t, store, configtables.MCPServerAuthModeHeaders, false)
-	cfg.ClientConfig.OAuth2ServerConfig.Gateways = &configtables.ClientGatewaysConfig{ClaudeCode: &configtables.ClaudeCodeGatewayConfig{Enabled: true}}
-	loadGatewayLiveStore(t, cfg)
+	cfg.ClientSettings().OAuth2ServerConfig.Gateways = &configtables.ClientGatewaysConfig{ClaudeCode: &configtables.ClaudeCodeGatewayConfig{Enabled: true}}
 	gateways := newClientGatewaysForTest(t, cfg, claudeCodeProfile{}, otherGatewayProfile{})
 	claude, other := gateways.endpoint("claude-code"), gateways.endpoint("other-client")
 	consent, err := NewOAuth2ConsentHandler(cfg, nil, nil)
@@ -217,7 +209,7 @@ func TestClientGateway_SharedDeviceVerify(t *testing.T) {
 	SetLogger(&mockLogger{})
 	store := newRealOAuth2Store(t)
 	cfg := newTestOAuth2Config(t, store, configtables.MCPServerAuthModeHeaders, false)
-	cfg.ClientConfig.OAuth2ServerConfig.Gateways = &configtables.ClientGatewaysConfig{ClaudeCode: &configtables.ClaudeCodeGatewayConfig{Enabled: true}}
+	cfg.ClientSettings().OAuth2ServerConfig.Gateways = &configtables.ClientGatewaysConfig{ClaudeCode: &configtables.ClaudeCodeGatewayConfig{Enabled: true}}
 	gateways := newClientGatewaysForTest(t, cfg, claudeCodeProfile{}, otherGatewayProfile{})
 	verify := func(userCode string) *fasthttp.RequestCtx {
 		ctx := jsonPostCtx(`{"user_code":"` + userCode + `"}`)
@@ -233,16 +225,16 @@ func TestClientGateway_SharedDeviceVerify(t *testing.T) {
 		assert.True(t, strings.HasPrefix(jsonBody(t, ctx)["consent_url"].(string), testIssuer+"/oauth/consent?flow="), name)
 	}
 
-	cfg.ClientConfig.OAuth2ServerConfig.Gateways.ClaudeCode.Enabled = false
+	cfg.ClientSettings().OAuth2ServerConfig.Gateways.ClaudeCode.Enabled = false
 	assert.Equal(t, fasthttp.StatusNotFound, verify(claudeCode).Response.StatusCode(), "code of a switched-off gateway")
 	assert.Equal(t, fasthttp.StatusOK, verify(otherCode).Response.StatusCode(), "the other gateway is unaffected")
 }
 
 func TestClaudeCodeGateway_DisabledAnswers404(t *testing.T) {
 	for name, mutate := range map[string]func(*lib.Config){
-		"toggle off":       func(cfg *lib.Config) { cfg.ClientConfig.OAuth2ServerConfig.Gateways.ClaudeCode.Enabled = false },
-		"toggle unset":     func(cfg *lib.Config) { cfg.ClientConfig.OAuth2ServerConfig.Gateways.ClaudeCode = nil },
-		"issuer url unset": func(cfg *lib.Config) { cfg.ClientConfig.OAuth2ServerConfig.IssuerURL = nil },
+		"toggle off":       func(cfg *lib.Config) { cfg.ClientSettings().OAuth2ServerConfig.Gateways.ClaudeCode.Enabled = false },
+		"toggle unset":     func(cfg *lib.Config) { cfg.ClientSettings().OAuth2ServerConfig.Gateways.ClaudeCode = nil },
+		"issuer url unset": func(cfg *lib.Config) { cfg.ClientSettings().OAuth2ServerConfig.IssuerURL = nil },
 	} {
 		t.Run(name, func(t *testing.T) {
 			h, _, _, cfg := newClaudeCodeGateway(t, false)
@@ -524,8 +516,8 @@ func TestClaudeCodeGateway_BearerRejections(t *testing.T) {
 
 	t.Run("session token allowed when auth is not enforced", func(t *testing.T) {
 		cfg := h.store
-		cfg.ClientConfig.EnforceAuthOnInference = false
-		defer func() { cfg.ClientConfig.EnforceAuthOnInference = true }()
+		cfg.ClientSettings().EnforceAuthOnInference = false
+		defer func() { cfg.ClientSettings().EnforceAuthOnInference = true }()
 		ctx := bearerCtx(mint(func(c jwt.MapClaims) { c["bf_mode"] = string(schemas.MCPAuthModeSession); c["sub"] = "sess-1" }))
 		called := false
 		h.BearerMiddleware(func(c *fasthttp.RequestCtx) {
@@ -629,7 +621,7 @@ func TestClientGateway_DeviceVerifyNeedsNoCredentials(t *testing.T) {
 // denied), while the gateway's own metadata stays on the issuer.
 func TestClaudeCodeGateway_BrowserBaseURL(t *testing.T) {
 	h, consent, _, cfg := newClaudeCodeGateway(t, false)
-	cfg.ClientConfig.OAuth2ServerConfig.BrowserBaseURL = schemas.NewSecretVar(testBrowserBase)
+	cfg.ClientSettings().OAuth2ServerConfig.BrowserBaseURL = schemas.NewSecretVar(testBrowserBase)
 	vk := seedGatewayVK(t, cfg, "vk-browser", "sk-bf-browser")
 
 	_, approveCode := startDeviceSignInAt(t, h, testBrowserBase)
@@ -684,7 +676,7 @@ func TestClaudeCodeGateway_AdditionalIssuer(t *testing.T) {
 	assert.True(t, called, "a tunnel-issued gateway token on the primary's hostname: %s", onPrimary.Response.Body())
 
 	// The token is now cached against the primary's resource, which removing the tunnel issuer does not move.
-	cfg.ClientConfig.OAuth2ServerConfig.AdditionalIssuerURLs = nil
+	cfg.ClientSettings().OAuth2ServerConfig.AdditionalIssuerURLs = nil
 	called = false
 	afterRemoval := bearerCtx(access)
 	h.BearerMiddleware(func(*fasthttp.RequestCtx) { called = true })(afterRemoval)
@@ -822,9 +814,9 @@ func TestClaudeCodeGateway_CachedTokenStillChecked(t *testing.T) {
 	require.Equal(t, fasthttp.StatusOK, run(), "served from the cache")
 
 	t.Run("issuer change", func(t *testing.T) {
-		original := cfg.ClientConfig.OAuth2ServerConfig.IssuerURL
-		cfg.ClientConfig.OAuth2ServerConfig.IssuerURL = schemas.NewSecretVar("https://moved.example.com")
-		defer func() { cfg.ClientConfig.OAuth2ServerConfig.IssuerURL = original }()
+		original := cfg.ClientSettings().OAuth2ServerConfig.IssuerURL
+		cfg.ClientSettings().OAuth2ServerConfig.IssuerURL = schemas.NewSecretVar("https://moved.example.com")
+		defer func() { cfg.ClientSettings().OAuth2ServerConfig.IssuerURL = original }()
 		assert.Equal(t, fasthttp.StatusUnauthorized, run())
 	})
 
@@ -996,8 +988,8 @@ func newClientGatewaysForTest(t testing.TB, cfg *lib.Config, profiles ...ClientG
 // closing a retired handler again leaves its replacement's tables alone, and that a store-less
 // config is refused.
 func TestClientGatewayKeepsItsPacingInTheLiveStore(t *testing.T) {
-	live := liveStoreForTest(t)
-	cfg := &lib.Config{LiveStore: live, ClientConfig: &configstore.ClientConfig{}}
+	cfg := libtest.WithSettings(t, &lib.Config{}, libtest.Settings{Client: &configstore.ClientConfig{}})
+	live := cfg.LiveStore
 	h, err := NewClientGatewayHandler(cfg, nil, nil)
 	require.NoError(t, err)
 	names := []string{clientGatewayDeviceAuthWindowsTable, clientGatewayDeviceVerifyWindowsTable, clientGatewayTelemetryWindowsTable, clientGatewayDevicePollsTable, clientGatewayVerifiedTokensTable}

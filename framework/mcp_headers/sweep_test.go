@@ -92,7 +92,7 @@ func newSweepProvider(t *testing.T, store configstore.ConfigStore) *Provider {
 	live, err := livestore.New()
 	require.NoError(t, err)
 	t.Cleanup(live.Close)
-	p, err := NewProvider(store, live, bifrost.NewDefaultLogger(schemas.LogLevelError))
+	p, err := NewProvider(store, live, nil, bifrost.NewDefaultLogger(schemas.LogLevelError))
 	require.NoError(t, err)
 	return p
 }

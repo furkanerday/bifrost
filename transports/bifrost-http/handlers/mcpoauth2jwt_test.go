@@ -17,6 +17,7 @@ import (
 	configtables "github.com/maximhq/bifrost/framework/configstore/tables"
 	"github.com/maximhq/bifrost/framework/grant"
 	"github.com/maximhq/bifrost/transports/v2/bifrost-http/lib"
+	"github.com/maximhq/bifrost/transports/v2/bifrost-http/lib/libtest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/valyala/fasthttp"
@@ -35,7 +36,7 @@ const testTunnelIssuer = "https://bifrost-tunnel.test"
 
 // withTunnelIssuer adds testTunnelIssuer to cfg's additional issuers.
 func withTunnelIssuer(cfg *lib.Config) *lib.Config {
-	cfg.ClientConfig.OAuth2ServerConfig.AdditionalIssuerURLs = []*schemas.SecretVar{schemas.NewSecretVar(testTunnelIssuer)}
+	cfg.ClientSettings().OAuth2ServerConfig.AdditionalIssuerURLs = []*schemas.SecretVar{schemas.NewSecretVar(testTunnelIssuer)}
 	return cfg
 }
 
@@ -168,23 +169,37 @@ func newTestSigningKey(t *testing.T) (*configtables.OAuth2SigningKey, *rsa.Priva
 }
 
 // newTestOAuth2Config builds a lib.Config wired to the given store with a stable
-// issuer, for the requested /mcp auth mode and auth-enforcement setting.
+// issuer, for the requested /mcp auth mode and auth-enforcement setting. A real
+// store gets the client settings as its client config row, and the config's live
+// store is loaded from it, so a save through the handler reaches the record once
+// the config manager reloads it; a mock store, or none, gets a live store holding
+// the settings alone.
 func newTestOAuth2Config(t testing.TB, store configstore.ConfigStore, authMode configtables.MCPServerAuthMode, enforceAuth bool) *lib.Config {
 	t.Helper()
-	config := &lib.Config{
-		ConfigStore: store,
-		ClientConfig: &configstore.ClientConfig{
-			MCPServerAuthMode:      authMode,
-			EnforceAuthOnInference: enforceAuth,
-			OAuth2ServerConfig: &configtables.OAuth2ServerConfig{
-				IssuerURL:      schemas.NewSecretVar(testIssuer),
-				AuthCodeTTL:    configtables.DefaultAuthCodeTTL,
-				AccessTokenTTL: configtables.DefaultAccessTokenTTL,
-			},
+	settings := libtest.Settings{Client: &configstore.ClientConfig{
+		MCPServerAuthMode:      authMode,
+		EnforceAuthOnInference: enforceAuth,
+		OAuth2ServerConfig: &configtables.OAuth2ServerConfig{
+			IssuerURL:      schemas.NewSecretVar(testIssuer),
+			AuthCodeTTL:    configtables.DefaultAuthCodeTTL,
+			AccessTokenTTL: configtables.DefaultAccessTokenTTL,
 		},
+	}}
+	return configWithClientSettings(t, store, settings.Client)
+}
+
+// configWithClientSettings builds a lib.Config over store whose live store holds cc as the client
+// settings. A real store gets cc as its client config row and the live store is loaded from it; a
+// mock store, or none, gets a live store holding cc alone.
+func configWithClientSettings(t testing.TB, store configstore.ConfigStore, cc *configstore.ClientConfig) *lib.Config {
+	t.Helper()
+	settings := libtest.Settings{Client: cc}
+	if _, mock := store.(*mockOAuth2Store); mock || store == nil {
+		config := libtest.WithSettings(t, &lib.Config{}, settings)
+		config.ConfigStore = store
+		return config
 	}
-	require.NoError(t, config.AttachLiveStore(liveStoreForTest(t)))
-	return config
+	return libtest.WithSettings(t, &lib.Config{ConfigStore: store}, settings)
 }
 
 // mintTestToken signs a token with valid defaults (vk mode), applying mutate to
@@ -293,7 +308,7 @@ func TestVerifyMCPJWT_AdditionalIssuers(t *testing.T) {
 	_, err = verifyMCPJWT(hostCtx("evil.test"), token("https://evil.test", "https://evil.test/mcp"), cfg, key)
 	assert.ErrorIs(t, err, errOAuth2TokenRejected, "an issuer outside the list")
 
-	cfg.ClientConfig.OAuth2ServerConfig.AdditionalIssuerURLs = nil
+	cfg.ClientSettings().OAuth2ServerConfig.AdditionalIssuerURLs = nil
 	_, err = verifyMCPJWT(hostCtx("bifrost-tunnel.test"), tunnelToken, cfg, key)
 	assert.ErrorIs(t, err, errOAuth2TokenRejected, "control: without the additional issuer its tokens are refused")
 }

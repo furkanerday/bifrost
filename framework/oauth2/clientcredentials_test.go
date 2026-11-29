@@ -117,7 +117,7 @@ func ccSecretConfig() *schemas.MCPClientCredentialsConfig {
 
 func newCCProvider(t testing.TB) *OAuth2Provider {
 	t.Helper()
-	p, err := NewOAuth2Provider(nil, testLiveStore(t), nil)
+	p, err := NewOAuth2Provider(nil, testLiveStore(t), nil, nil)
 	if err != nil {
 		t.Fatalf("NewOAuth2Provider: %v", err)
 	}

@@ -207,7 +207,7 @@ func (c contentPolicy) visible() bool { return c.storeContent && !c.hidden }
 //     store keeps the full payload. Requires an object-storage-backed log
 //     store; degrades to not-persisted otherwise.
 func (p *LoggerPlugin) resolveContentPolicy(ctx *schemas.BifrostContext) contentPolicy {
-	disabled := p.disableContentLogging != nil && *p.disableContentLogging
+	disabled := p.disableContentLogging != nil && p.disableContentLogging()
 	if ctx != nil {
 		if adminDisabled, decided := schemas.ResolveAdminContentLogging(ctx); decided {
 			disabled = adminDisabled
@@ -221,7 +221,7 @@ func (p *LoggerPlugin) resolveContentPolicy(ctx *schemas.BifrostContext) content
 	if !disabled {
 		return contentPolicy{storeContent: true}
 	}
-	if p.retainContentInObjectStorage != nil && *p.retainContentInObjectStorage {
+	if p.retainContentInObjectStorage != nil && p.retainContentInObjectStorage() {
 		if p.objectStorageEnabled {
 			return contentPolicy{storeContent: true, hidden: true}
 		}
@@ -1318,14 +1318,23 @@ type LogDeleteCallback func(ctx context.Context, ids []string)
 // MCPToolLogCallback is a function that gets called when a new MCP tool log entry is created or updated
 type MCPToolLogCallback func(*logstore.MCPToolLog)
 
-// Config controls logging plugin behavior.
+// Config controls logging plugin behavior. The setting readers (DisableContentLogging,
+// RetainContentInObjectStorage, LoggingHeaders) are called on every request that needs them, so a
+// settings change applies from the next request without a restart; the host passes readers of its
+// current settings. They are not serialized.
 type Config struct {
-	DisableContentLogging        *bool                  `json:"disable_content_logging"`
-	RetainContentInObjectStorage *bool                  `json:"retain_content_in_object_storage"` // Pointer to live config value; when true, content-disabled requests are offloaded to object storage as hidden instead of dropped
-	LoggingHeaders               *[]string              `json:"logging_headers"`                  // Pointer to live config slice; changes are reflected immediately without restart
-	Writer                       *logstore.WriterConfig `json:"writer,omitempty"`
-	ObjectStorageEnabled         bool                   `json:"-"`                 // Set by the server from the logstore config; required for retain_content_in_object_storage to take effect
-	CaptureClientIP              bool                   `json:"capture_client_ip"` // Set from logs_store.capture_client_ip; off leaves client_ip NULL
+	// DisableContentLogging reports whether request and response content is left out of logs;
+	// nil means it is logged.
+	DisableContentLogging func() bool `json:"-"`
+	// RetainContentInObjectStorage reports whether content-disabled requests are offloaded to
+	// object storage as hidden instead of dropped; nil means dropped.
+	RetainContentInObjectStorage func() bool `json:"-"`
+	// LoggingHeaders returns the headers captured into log metadata; nil means none. The slice is
+	// read, never changed.
+	LoggingHeaders       func() []string        `json:"-"`
+	Writer               *logstore.WriterConfig `json:"writer,omitempty"`
+	ObjectStorageEnabled bool                   `json:"-"`                 // Set by the server from the logstore config; required for retain_content_in_object_storage to take effect
+	CaptureClientIP      bool                   `json:"capture_client_ip"` // Set from logs_store.capture_client_ip; off leaves client_ip NULL
 }
 
 func validateWriterConfig(config logstore.WriterConfig) error {
@@ -1374,12 +1383,12 @@ type LoggerPlugin struct {
 	ctx                          context.Context
 	store                        logstore.LogStore
 	batchStore                   jobaccounting.SweepStore // configstore-backed mutable batch coordination state (nil disables batch accounting)
-	disableContentLogging        *bool
-	retainContentInObjectStorage *bool     // Pointer to live config value; when true, content-disabled requests are stored hidden instead of dropped
-	objectStorageEnabled         bool      // Log store offloads payloads to object storage; required for retain_content_in_object_storage
-	captureClientIP              bool      // logs_store.capture_client_ip; off leaves client_ip NULL
-	retainWarnOnce               sync.Once // Warns once when retention is configured without object storage
-	loggingHeaders               *[]string // Pointer to live config slice for headers to capture in metadata
+	disableContentLogging        func() bool
+	retainContentInObjectStorage func() bool     // when it reports true, content-disabled requests are stored hidden instead of dropped
+	objectStorageEnabled         bool            // Log store offloads payloads to object storage; required for retain_content_in_object_storage
+	captureClientIP              bool            // logs_store.capture_client_ip; off leaves client_ip NULL
+	retainWarnOnce               sync.Once       // Warns once when retention is configured without object storage
+	loggingHeaders               func() []string // headers to capture in metadata
 	pricingManager               *modelcatalog.ModelCatalog
 	mcpCatalog                   *mcpcatalog.MCPCatalog // MCP catalog for tool cost calculation
 	mu                           sync.Mutex
@@ -1988,7 +1997,7 @@ func (p *LoggerPlugin) captureLoggingHeaders(ctx *schemas.BifrostContext) map[st
 
 	// Check configured logging headers (supports wildcard patterns like "x-custom-*")
 	if p.loggingHeaders != nil {
-		for _, h := range *p.loggingHeaders {
+		for _, h := range p.loggingHeaders() {
 			pattern := strings.ToLower(strings.TrimSpace(h))
 			for hKey, hVal := range allHeaders {
 				if schemas.MatchHeaderPattern(hKey, pattern) {

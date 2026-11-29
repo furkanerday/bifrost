@@ -37,7 +37,7 @@ type Provider struct {
 	configStore configstore.ConfigStore
 	logger      schemas.Logger
 
-	// tempTokens, when non-nil and enabled in client config, is used by
+	// tempTokens, when non-nil and enabled by tempTokenAuthEnabled, is used by
 	// InitiateUserSubmissionFlow to mint a short-lived mcp_headers_auth
 	// token and embed it in the returned auth-page URL as a fragment.
 	// Optional — when nil or disabled, the URL is returned without a
@@ -46,6 +46,10 @@ type Provider struct {
 	// once at startup and read lock-free on the request path. Mirrors
 	// oauth2.OAuth2Provider.tempTokens exactly.
 	tempTokens atomic.Pointer[temptoken.Service]
+
+	// tempTokenAuthEnabled reads the MCP temp-token auth setting from the gateway's client
+	// settings on each call; nil reads it as off.
+	tempTokenAuthEnabled func() bool
 
 	// credentials caches per-user header credential lookups keyed by
 	// (auth mode, identity, mcp client). It owns its own locking; the
@@ -64,9 +68,11 @@ type Provider struct {
 }
 
 // NewProvider constructs a configstore-backed MCPHeadersProvider, with its credential cache in live,
-// which is required. Mirrors oauth2.NewOAuth2Provider so the wiring in transports/bifrost-http stays
-// symmetric between the two per-user auth surfaces.
-func NewProvider(configStore configstore.ConfigStore, live *livestore.Store, logger schemas.Logger) (*Provider, error) {
+// which is required. tempTokenAuthEnabled reads the MCP temp-token auth setting from the gateway's
+// client settings, so a change applies to the next flow; nil reads it as off. Mirrors
+// oauth2.NewOAuth2Provider so the wiring in transports/bifrost-http stays symmetric between the two
+// per-user auth surfaces.
+func NewProvider(configStore configstore.ConfigStore, live *livestore.Store, tempTokenAuthEnabled func() bool, logger schemas.Logger) (*Provider, error) {
 	if live == nil {
 		return nil, fmt.Errorf("mcp headers: %w", livestore.ErrNoLiveStore)
 	}
@@ -77,7 +83,7 @@ func NewProvider(configStore configstore.ConfigStore, live *livestore.Store, log
 	if err != nil {
 		return nil, err
 	}
-	return &Provider{configStore: configStore, logger: logger, credentials: credentials}, nil
+	return &Provider{configStore: configStore, logger: logger, tempTokenAuthEnabled: tempTokenAuthEnabled, credentials: credentials}, nil
 }
 
 // SetTempTokenService installs the temp-token service used by
@@ -96,19 +102,12 @@ func (p *Provider) tempTokenService() *temptoken.Service {
 }
 
 // mcpTempTokenAuthEnabled reports whether MCP per-user-headers auth links may
-// include temp-token auth. Reads the same MCPEnableTempTokenAuth client-config
-// toggle the OAuth surface uses so the UI switch controls both per-user auth
+// include temp-token auth, read through the provider's settings reader; with
+// none it is off. The reader reads the same MCPEnableTempTokenAuth client
+// setting the OAuth surface uses so the UI switch controls both per-user auth
 // kinds uniformly. Mirrors oauth2.OAuth2Provider.mcpTempTokenAuthEnabled.
-func (p *Provider) mcpTempTokenAuthEnabled(ctx context.Context) bool {
-	if p.configStore == nil {
-		return false
-	}
-	clientConfig, err := p.configStore.GetClientConfig(ctx)
-	if err != nil {
-		p.logger.Warn("Failed to read MCP temp-token auth setting: %v", err)
-		return false
-	}
-	return clientConfig != nil && clientConfig.MCPEnableTempTokenAuth
+func (p *Provider) mcpTempTokenAuthEnabled() bool {
+	return p.tempTokenAuthEnabled != nil && p.tempTokenAuthEnabled()
 }
 
 // GetCredentialByMode looks up the active credential row for the given
@@ -475,7 +474,7 @@ func (p *Provider) InitiateUserSubmissionFlow(ctx context.Context, mode schemas.
 	// Gated by the same MCPEnableTempTokenAuth client-config toggle the
 	// OAuth surface reads, so the UI switch controls both per-user auth
 	// kinds uniformly.
-	if svc := p.tempTokenService(); svc != nil && p.mcpTempTokenAuthEnabled(ctx) && mode != schemas.MCPAuthModeUser {
+	if svc := p.tempTokenService(); svc != nil && p.mcpTempTokenAuthEnabled() && mode != schemas.MCPAuthModeUser {
 		ttl := time.Until(flow.ExpiresAt)
 		if ttl > 0 {
 			plaintext, mintErr := svc.Mint(ctx, temptoken.MCPHeadersAuthScopeName, flow.ID, ttl)

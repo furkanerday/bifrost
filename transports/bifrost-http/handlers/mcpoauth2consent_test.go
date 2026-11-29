@@ -129,7 +129,7 @@ func TestConsentFlowDetail(t *testing.T) {
 		store.authReqs["flow-cimd"].ClientID = "https://client.example.com/oauth/client.json"
 		seedPendingFlow(store, "flow-dcr", time.Now().Add(time.Minute))
 		h := newConsentHandler(t, store, nil, false)
-		h.store.ClientConfig.MCPServerMaxProtocolVersion = schemas.MCPProtocolVersion20250618
+		h.store.ClientSettings().MCPServerMaxProtocolVersion = schemas.MCPProtocolVersion20250618
 
 		detail := consentCtx("flow-cimd", "")
 		h.flowDetail(detail)
@@ -145,12 +145,12 @@ func TestConsentFlowDetail(t *testing.T) {
 		assert.Equal(t, configtables.OAuth2AuthorizeRequestStatusPending, store.authReqs["flow-cimd"].Status, "no code is minted")
 
 		// The same submission mints a code once the cap is lifted.
-		h.store.ClientConfig.MCPServerMaxProtocolVersion = schemas.MCPMaxProtocolVersionAuto
+		h.store.ClientSettings().MCPServerMaxProtocolVersion = schemas.MCPMaxProtocolVersionAuto
 		submit = consentCtx("flow-cimd", `{"mode":"vk","value":"sk-bf-active"}`)
 		h.flowSubmit(submit)
 		require.Equal(t, fasthttp.StatusOK, submit.Response.StatusCode(), string(submit.Response.Body()))
 		assert.Equal(t, configtables.OAuth2AuthorizeRequestStatusConsented, store.authReqs["flow-cimd"].Status)
-		h.store.ClientConfig.MCPServerMaxProtocolVersion = schemas.MCPProtocolVersion20250618
+		h.store.ClientSettings().MCPServerMaxProtocolVersion = schemas.MCPProtocolVersion20250618
 
 		registered := consentCtx("flow-dcr", "")
 		h.flowDetail(registered)
@@ -223,7 +223,7 @@ func TestConsentAvailableModes(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newConsentHandler(t, newConsentStore(), tc.resolver, tc.enforceAuth)
-			h.store.ClientConfig.OAuth2ServerConfig.DisableVKIdentity = tc.disableVK
+			h.store.ClientSettings().OAuth2ServerConfig.DisableVKIdentity = tc.disableVK
 			// Session is only offered to an authenticated consenter, so the table
 			// runs as a signed-in dashboard user; anonymous callers are covered by
 			// TestConsentSessionModeRequiresIdentity.
@@ -259,7 +259,7 @@ func TestConsentFlowSubmit_VK(t *testing.T) {
 		store.vksByValue["sk-bf-active"] = activeVK
 		seedPendingFlow(store, "flow-1", time.Now().Add(time.Minute))
 		h := newConsentHandler(t, store, nil, false)
-		h.store.ClientConfig.OAuth2ServerConfig.BrowserBaseURL = schemas.NewSecretVar(testBrowserBase)
+		h.store.ClientSettings().OAuth2ServerConfig.BrowserBaseURL = schemas.NewSecretVar(testBrowserBase)
 		ctx := consentCtx("flow-1", `{"mode":"vk","value":"sk-bf-active"}`)
 		h.flowSubmit(ctx)
 		require.Equal(t, fasthttp.StatusOK, ctx.Response.StatusCode(), string(ctx.Response.Body()))

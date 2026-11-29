@@ -637,7 +637,7 @@ func BenchmarkGetCredentialByMode(b *testing.B) {
 	live, err := livestore.New()
 	require.NoError(b, err)
 	b.Cleanup(live.Close)
-	p, err := NewProvider(store, live, bifrost.NewDefaultLogger(schemas.LogLevelError))
+	p, err := NewProvider(store, live, nil, bifrost.NewDefaultLogger(schemas.LogLevelError))
 	require.NoError(b, err)
 	ctx := context.Background()
 	read := func(i int) error {

@@ -21,6 +21,8 @@ import (
 type SessionHandler struct {
 	configStore   configstore.ConfigStore
 	wsTicketStore *WSTicketStore
+	// clientSettings returns the client settings in effect, read for the inference auth status.
+	clientSettings func() *configstore.ClientConfig
 	// setupLock is the OSS setup-lock gate (see AuthMiddleware.SetupLockMiddleware). Nil
 	// when the gate is not installed (enterprise, or no config store), in which case
 	// is-auth-enabled never reports setup_required.
@@ -29,12 +31,16 @@ type SessionHandler struct {
 
 // NewSessionHandler creates a new session handler instance. configStore and wsTicketStore are nil
 // when the config store is disabled: the auth routes then report that authentication is not
-// enabled, and the WebSocket ticket route answers 503. Nothing is required, so the error is always
-// nil.
-func NewSessionHandler(configStore configstore.ConfigStore, wsTicketStore *WSTicketStore) (*SessionHandler, error) {
+// enabled, and the WebSocket ticket route answers 503. clientSettings returns the client settings in
+// effect (lib.Config.ClientSettings) and is required.
+func NewSessionHandler(configStore configstore.ConfigStore, wsTicketStore *WSTicketStore, clientSettings func() *configstore.ClientConfig) (*SessionHandler, error) {
+	if clientSettings == nil {
+		return nil, MissingDependency("session", "clientSettings")
+	}
 	return &SessionHandler{
-		configStore:   configStore,
-		wsTicketStore: wsTicketStore,
+		configStore:    configStore,
+		wsTicketStore:  wsTicketStore,
+		clientSettings: clientSettings,
 	}, nil
 }
 
@@ -138,10 +144,7 @@ func (h *SessionHandler) isAuthEnabled(ctx *fasthttp.RequestCtx) {
 	// dashboard auth (this endpoint's main subject) that gates /v1/* instead of the
 	// dashboard/admin API. Surfaced here so a locked dashboard doesn't look like the whole
 	// gateway is secured when this second, easily-missed control is still off.
-	inferenceAuthEnforced := false
-	if clientConfig, err := h.configStore.GetClientConfig(ctx); err == nil && clientConfig != nil {
-		inferenceAuthEnforced = clientConfig.EnforceAuthOnInference
-	}
+	inferenceAuthEnforced := h.clientSettings().EnforceAuthOnInference
 	authConfig, err := h.configStore.GetAuthConfig(ctx)
 	if err != nil {
 		SendError(ctx, fasthttp.StatusInternalServerError, fmt.Sprintf("Failed to get auth config: %v", err))

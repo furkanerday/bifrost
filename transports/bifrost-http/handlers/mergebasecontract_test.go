@@ -147,12 +147,12 @@ func TestEveryPartialUpdateMergesOntoTheDatabase(t *testing.T) {
 	t.Run("client config", func(t *testing.T) {
 		store := newRealOAuth2Store(t)
 		cfg := newTestOAuth2Config(t, store, configstoreTables.MCPServerAuthModeHeaders, false)
-		require.NoError(t, store.UpdateClientConfig(bgCtx(), cfg.ClientConfig))
+		require.NoError(t, store.UpdateClientConfig(bgCtx(), cfg.ClientSettings()))
 		stored, err := store.GetClientConfig(bgCtx())
 		require.NoError(t, err)
 		stored.MCPOpenAPIMaxSpecMB = 16
 		require.NoError(t, store.UpdateClientConfig(bgCtx(), stored))
-		h := &ConfigHandler{store: cfg, manager: stubConfigManager{}, pluginManager: noopPluginManager{}}
+		h := &ConfigHandler{store: cfg, manager: stubConfigManager{config: cfg}, pluginManager: noopPluginManager{}}
 
 		save := putConfigCtx(`{"client_config":{"log_retention_days":7}}`)
 		h.updateConfig(save)
@@ -166,8 +166,12 @@ func TestEveryPartialUpdateMergesOntoTheDatabase(t *testing.T) {
 	t.Run("client config with no stored row", func(t *testing.T) {
 		store := newRealOAuth2Store(t)
 		cfg := newTestOAuth2Config(t, store, configstoreTables.MCPServerAuthModeHeaders, false)
-		cfg.ClientConfig.MCPOpenAPIMaxSpecMB = 16
-		h := &ConfigHandler{store: cfg, manager: stubConfigManager{}, pluginManager: noopPluginManager{}}
+		cfg.ClientSettings().MCPOpenAPIMaxSpecMB = 16
+		require.NoError(t, store.DB().Where("1 = 1").Delete(&configstoreTables.TableClientConfig{}).Error)
+		stored, err := store.GetClientConfig(bgCtx())
+		require.NoError(t, err)
+		require.Nil(t, stored, "the fixture's row is gone")
+		h := &ConfigHandler{store: cfg, manager: stubConfigManager{config: cfg}, pluginManager: noopPluginManager{}}
 
 		save := putConfigCtx(`{"client_config":{"log_retention_days":7}}`)
 		h.updateConfig(save)
@@ -201,7 +205,7 @@ func TestAConfigSaveReloadsTheCompatPluginWhenItRunsOtherSettings(t *testing.T) 
 	SetLogger(&mockLogger{})
 	store := newRealOAuth2Store(t)
 	cfg := newTestOAuth2Config(t, store, configstoreTables.MCPServerAuthModeHeaders, false)
-	require.NoError(t, store.UpdateClientConfig(bgCtx(), cfg.ClientConfig))
+	require.NoError(t, store.UpdateClientConfig(bgCtx(), cfg.ClientSettings()))
 	stored, err := store.GetClientConfig(bgCtx())
 	require.NoError(t, err)
 	stored.Compat = configstore.CompatConfig{ConvertTextToChat: true}

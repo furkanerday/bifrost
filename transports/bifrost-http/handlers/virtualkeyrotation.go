@@ -23,23 +23,22 @@ import (
 type VirtualKeyRotator struct {
 	configStore       configstore.ConfigStore
 	governanceManager GovernanceManager
+	clientSettings    func() *configstore.ClientConfig
 }
 
 // NewVirtualKeyRotator builds a rotator over the given store and governance
 // manager. The manager is what reloads the rotated key into in-memory
 // enforcement (and, in enterprise, gossips it to cluster peers).
-func NewVirtualKeyRotator(configStore configstore.ConfigStore, governanceManager GovernanceManager) *VirtualKeyRotator {
-	return &VirtualKeyRotator{configStore: configStore, governanceManager: governanceManager}
+// clientSettings returns the client settings in effect (lib.Config.ClientSettings),
+// never nil; the cooldown is read from it on each rotation.
+func NewVirtualKeyRotator(configStore configstore.ConfigStore, governanceManager GovernanceManager, clientSettings func() *configstore.ClientConfig) *VirtualKeyRotator {
+	return &VirtualKeyRotator{configStore: configStore, governanceManager: governanceManager, clientSettings: clientSettings}
 }
 
-// VKRotationCooldown reads the effective rotation grace period from the stored
-// client config. Errors degrade to 0 (immediate flip), never block a rotation.
+// VKRotationCooldown returns the rotation grace period from the client settings
+// record every node keeps current; zero (an immediate flip) when none is set.
 func (r *VirtualKeyRotator) VKRotationCooldown(ctx context.Context) time.Duration {
-	clientConfig, err := r.configStore.GetClientConfig(ctx)
-	if err != nil || clientConfig == nil {
-		return 0
-	}
-	return clientConfig.VKRotationCooldown.D()
+	return r.clientSettings().VKRotationCooldown.D()
 }
 
 // RotateVirtualKey generates a fresh value for the virtual key, applies the

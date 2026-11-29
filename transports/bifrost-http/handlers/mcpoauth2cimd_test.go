@@ -319,7 +319,7 @@ func TestHandleAuthorize_ClientIDMetadataDocument(t *testing.T) {
 	assert.Contains(t, string(ctx.Response.Header.Peek("Location")), "/oauth/consent?flow=")
 
 	// Capped below 2025-11-25, /mcp offers no metadata documents, so a new sign-in with one is refused unfetched.
-	h.store.ClientConfig.MCPServerMaxProtocolVersion = schemas.MCPProtocolVersion20250618
+	h.store.ClientSettings().MCPServerMaxProtocolVersion = schemas.MCPProtocolVersion20250618
 	clientID = host.document("/capped.json", nil, nil)
 	fetches := host.fetches.Load()
 	ctx = getCtx("/oauth2/authorize?" + query("http://127.0.0.1:3000/callback"))
@@ -364,7 +364,7 @@ func TestHandleToken_RefreshAsAMetadataDocumentClient(t *testing.T) {
 				delete(host.docs, "/client.json")
 			}
 			if tc.capped {
-				h.store.ClientConfig.MCPServerMaxProtocolVersion = schemas.MCPProtocolVersion20250618
+				h.store.ClientSettings().MCPServerMaxProtocolVersion = schemas.MCPProtocolVersion20250618
 			}
 
 			ctx := formPostCtx(url.Values{
@@ -430,7 +430,7 @@ func TestOAuth2ClientMetadataResolver_RealClientDocuments(t *testing.T) {
 			for _, uri := range doc["redirect_uris"].([]any) {
 				redirects = append(redirects, uri.(string))
 			}
-			cfg.ClientConfig.OAuth2ServerConfig.AllowedRedirectURIs = redirects
+			cfg.ClientSettings().OAuth2ServerConfig.AllowedRedirectURIs = redirects
 			path := fmt.Sprintf("/real-%d.json", i)
 			host.docs[path] = func(base string) (int, http.Header, string) {
 				doc["client_id"] = base + path

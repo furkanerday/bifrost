@@ -10,13 +10,23 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
+// policyTestPlugin returns a logging plugin whose content settings report disableContentLogging
+// and retainContent; a nil one is left unset.
 func policyTestPlugin(disableContentLogging, retainContent *bool, objectStorageEnabled bool) *LoggerPlugin {
 	return &LoggerPlugin{
-		disableContentLogging:        disableContentLogging,
-		retainContentInObjectStorage: retainContent,
+		disableContentLogging:        boolReader(disableContentLogging),
+		retainContentInObjectStorage: boolReader(retainContent),
 		objectStorageEnabled:         objectStorageEnabled,
 		logger:                       testLogger{},
 	}
+}
+
+// boolReader returns a setting reader reporting *v, or nil when v is nil.
+func boolReader(v *bool) func() bool {
+	if v == nil {
+		return nil
+	}
+	return func() bool { return *v }
 }
 
 func policyCtx(overridesAllowed bool, values map[schemas.BifrostContextKey]bool) *schemas.BifrostContext {

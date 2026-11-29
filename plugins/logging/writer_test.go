@@ -1306,7 +1306,7 @@ func TestEvictionKeepsVirtualKeyHiddenPolicy(t *testing.T) {
 		t.Fatalf("Init() error = %v", err)
 	}
 	retain := true
-	plugin.retainContentInObjectStorage = &retain
+	plugin.retainContentInObjectStorage = func() bool { return retain }
 	plugin.objectStorageEnabled = true
 
 	ctx := evictionRequestCtx("req-vk-hidden")
@@ -1954,7 +1954,7 @@ func TestReconcileKeepsInputContentSummary(t *testing.T) {
 func TestEvictionHonoursGlobalContentPolicy(t *testing.T) {
 	store := newTestStore(t)
 	disabled := true
-	plugin, err := Init(context.Background(), &Config{DisableContentLogging: &disabled}, testLogger{}, store, nil, nil, nil)
+	plugin, err := Init(context.Background(), &Config{DisableContentLogging: func() bool { return disabled }}, testLogger{}, store, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("Init() error = %v", err)
 	}
@@ -2235,7 +2235,7 @@ func TestReconcileCallbackCarriesWrittenOutput(t *testing.T) {
 func TestReconcileAppliesFinalVisibility(t *testing.T) {
 	store := newTestStore(t)
 	disabled := true
-	plugin, err := Init(context.Background(), &Config{DisableContentLogging: &disabled}, testLogger{}, store, nil, nil, nil)
+	plugin, err := Init(context.Background(), &Config{DisableContentLogging: func() bool { return disabled }}, testLogger{}, store, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("Init() error = %v", err)
 	}
@@ -2444,7 +2444,7 @@ func TestDeferredGuardrailRowWrittenDuringShutdown(t *testing.T) {
 // the row's content policy: a row whose content is hidden carries no mappings.
 func TestDeferredGuardrailHiddenRowGetsNoRedactionData(t *testing.T) {
 	disabled := true
-	plugin := &LoggerPlugin{logger: testLogger{}, writeQueue: make(chan *writeQueueEntry, 2), disableContentLogging: &disabled}
+	plugin := &LoggerPlugin{logger: testLogger{}, writeQueue: make(chan *writeQueueEntry, 2), disableContentLogging: func() bool { return disabled }}
 	_, deferred := deferredGuardrailRow(t, plugin)
 
 	metadata, redaction := monitorGuardrailResult()

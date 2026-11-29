@@ -2458,7 +2458,7 @@ func TestValidateProfile(t *testing.T) {
 // state of its MCP client: removing the client from the live store drops the endpoint.
 func TestResourceEndpointGoesWithItsMCPClient(t *testing.T) {
 	live := testLiveStore(t)
-	p, err := NewOAuth2Provider(nil, live, nil)
+	p, err := NewOAuth2Provider(nil, live, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

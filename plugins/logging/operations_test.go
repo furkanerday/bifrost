@@ -506,7 +506,7 @@ func TestPreLLMHookSetsAppContextFromCustomMapping(t *testing.T) {
 func TestPostLLMHookNoPendingErrorPreservesMetadata(t *testing.T) {
 	store := newTestStore(t)
 	loggingHeaders := []string{"x-custom-log"}
-	plugin, err := Init(context.Background(), &Config{LoggingHeaders: &loggingHeaders}, testLogger{}, store, nil, nil, nil)
+	plugin, err := Init(context.Background(), &Config{LoggingHeaders: func() []string { return loggingHeaders }}, testLogger{}, store, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("Init() error = %v", err)
 	}
@@ -896,7 +896,7 @@ func TestLogDeleteSubscribersAreToldOfPartialDeletes(t *testing.T) {
 func TestPostLLMHookStreamingErrorPreservesHeaderMetadata(t *testing.T) {
 	store := newTestStore(t)
 	loggingHeaders := []string{"x-custom-log"}
-	plugin, err := Init(context.Background(), &Config{LoggingHeaders: &loggingHeaders}, testLogger{}, store, nil, nil, nil)
+	plugin, err := Init(context.Background(), &Config{LoggingHeaders: func() []string { return loggingHeaders }}, testLogger{}, store, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("Init() error = %v", err)
 	}
@@ -2616,7 +2616,7 @@ func TestPostLLMHookDropsCapturedInputWhenContentIsDisabledLate(t *testing.T) {
 // the mappings that would reveal redactions in them must not be kept either.
 func TestPostMCPHookSkipsRedactionMappingsWhenContentIsHidden(t *testing.T) {
 	store := newTestStore(t)
-	plugin, err := Init(context.Background(), &Config{RetainContentInObjectStorage: new(true), ObjectStorageEnabled: true}, testLogger{}, store, nil, nil, nil)
+	plugin, err := Init(context.Background(), &Config{RetainContentInObjectStorage: func() bool { return true }, ObjectStorageEnabled: true}, testLogger{}, store, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("Init() error = %v", err)
 	}
@@ -2828,7 +2828,7 @@ func TestPreLLMHookNotificationCarriesNoInputWhileKeyIsUnresolved(t *testing.T) 
 // captured provisionally because the presented key may turn content on, stays out of the notification.
 func TestPreLLMHookNotificationCarriesNoEmbeddingInputWhileKeyIsUnresolved(t *testing.T) {
 	store := newTestStore(t)
-	plugin, err := Init(context.Background(), &Config{DisableContentLogging: new(true)}, testLogger{}, store, nil, nil, nil)
+	plugin, err := Init(context.Background(), &Config{DisableContentLogging: func() bool { return true }}, testLogger{}, store, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("Init() error = %v", err)
 	}
@@ -2879,7 +2879,7 @@ func TestKeyTurningContentOnOverClientFlagKeepsEarlyCapturedContent(t *testing.T
 
 	t.Run("passthrough body", func(t *testing.T) {
 		store := newTestStore(t)
-		plugin, err := Init(context.Background(), &Config{DisableContentLogging: new(true)}, testLogger{}, store, nil, nil, nil)
+		plugin, err := Init(context.Background(), &Config{DisableContentLogging: func() bool { return true }}, testLogger{}, store, nil, nil, nil)
 		if err != nil {
 			t.Fatalf("Init() error = %v", err)
 		}
@@ -2926,7 +2926,7 @@ func TestKeyTurningContentOnOverClientFlagKeepsEarlyCapturedContent(t *testing.T
 
 	t.Run("mcp arguments", func(t *testing.T) {
 		store := newTestStore(t)
-		plugin, err := Init(context.Background(), &Config{DisableContentLogging: new(true)}, testLogger{}, store, nil, nil, nil)
+		plugin, err := Init(context.Background(), &Config{DisableContentLogging: func() bool { return true }}, testLogger{}, store, nil, nil, nil)
 		if err != nil {
 			t.Fatalf("Init() error = %v", err)
 		}
@@ -3037,7 +3037,7 @@ func TestLayersStampedAfterPreHooksDecideCapturedContent(t *testing.T) {
 	})
 
 	t.Run("mcp user layer on keeps held arguments over a disabled client flag", func(t *testing.T) {
-		plugin, err := Init(context.Background(), &Config{DisableContentLogging: new(true)}, testLogger{}, newTestStore(t), nil, nil, nil)
+		plugin, err := Init(context.Background(), &Config{DisableContentLogging: func() bool { return true }}, testLogger{}, newTestStore(t), nil, nil, nil)
 		if err != nil {
 			t.Fatalf("Init() error = %v", err)
 		}
@@ -3052,7 +3052,7 @@ func TestLayersStampedAfterPreHooksDecideCapturedContent(t *testing.T) {
 
 	t.Run("provider key on keeps input over a disabled client flag", func(t *testing.T) {
 		store := newTestStore(t)
-		plugin, err := Init(context.Background(), &Config{DisableContentLogging: new(true)}, testLogger{}, store, nil, nil, nil)
+		plugin, err := Init(context.Background(), &Config{DisableContentLogging: func() bool { return true }}, testLogger{}, store, nil, nil, nil)
 		if err != nil {
 			t.Fatalf("Init() error = %v", err)
 		}
@@ -3203,7 +3203,7 @@ func TestProjectDecisionAppliesToContentCapturedBeforeAdmission(t *testing.T) {
 
 	t.Run("project turning content on over the client flag keeps llm input", func(t *testing.T) {
 		store := newTestStore(t)
-		plugin, err := Init(context.Background(), &Config{DisableContentLogging: new(true)}, testLogger{}, store, nil, nil, nil)
+		plugin, err := Init(context.Background(), &Config{DisableContentLogging: func() bool { return true }}, testLogger{}, store, nil, nil, nil)
 		require.NoError(t, err)
 		ctx := projectNamingCtx("req-project-on-llm", schemas.HeaderGovernanceProjectID)
 		_, _, err = plugin.PreLLMHook(ctx, passthroughRequest(`{"training_file":"file-kept"}`))
@@ -3271,7 +3271,7 @@ func TestProjectDecisionAppliesToContentCapturedBeforeAdmission(t *testing.T) {
 
 	t.Run("mcp arguments are attached for a project turning content on over the client flag", func(t *testing.T) {
 		store := newTestStore(t)
-		plugin, err := Init(context.Background(), &Config{DisableContentLogging: new(true)}, testLogger{}, store, nil, nil, nil)
+		plugin, err := Init(context.Background(), &Config{DisableContentLogging: func() bool { return true }}, testLogger{}, store, nil, nil, nil)
 		require.NoError(t, err)
 		ctx := projectNamingCtx("req-project-on-mcp", schemas.HeaderGovernanceProjectID)
 		ctx.SetValue(schemas.BifrostContextKeyMCPLogID, "mcp-project-on")
@@ -4371,7 +4371,7 @@ func TestContentLoggingEnabledHelper(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			p := &LoggerPlugin{disableContentLogging: tc.globalDisable}
+			p := &LoggerPlugin{disableContentLogging: boolReader(tc.globalDisable)}
 
 			var ctx *schemas.BifrostContext
 			if tc.ctxOverride != nil {
@@ -4391,7 +4391,7 @@ func TestContentLoggingEnabledHelper(t *testing.T) {
 // TestContentLoggingEnabledHelperNilCtx verifies nil context falls back to global config.
 func TestContentLoggingEnabledHelperNilCtx(t *testing.T) {
 	disabled := true
-	p := &LoggerPlugin{disableContentLogging: &disabled}
+	p := &LoggerPlugin{disableContentLogging: func() bool { return disabled }}
 	if p.contentLoggingEnabled(nil) {
 		t.Error("expected false with nil ctx and global disable=true")
 	}
@@ -4405,7 +4405,7 @@ func TestUpdateLogEntryPerRequestOverrideEnablesContent(t *testing.T) {
 	plugin := &LoggerPlugin{
 		store:                 store,
 		logger:                testLogger{},
-		disableContentLogging: &disabled, // global: off
+		disableContentLogging: func() bool { return disabled }, // global: off
 	}
 
 	requestID := "req-per-request-enable"
@@ -4520,7 +4520,7 @@ func TestApplyNonStreamingOutputToEntryContentLoggingDisabled(t *testing.T) {
 // stored when contentLoggingEnabled=true regardless of the global plugin config.
 func TestApplyNonStreamingOutputToEntryContentLoggingEnabled(t *testing.T) {
 	disabled := true
-	plugin := &LoggerPlugin{disableContentLogging: &disabled} // global off, but explicit true passed
+	plugin := &LoggerPlugin{disableContentLogging: func() bool { return disabled }} // global off, but explicit true passed
 	entry := &logstore.Log{}
 
 	chatText := "should appear"
@@ -6564,14 +6564,14 @@ func TestRelayLogMetadataAndMatchedHeaders(t *testing.T) {
 	wantMatched := map[string]string{"x-amz-target": "Textract.AnalyzeDocument", "x-api-key": schemas.RedactSensitiveHeaders(map[string]string{"x-api-key": "tvly-secret"})["x-api-key"]}
 
 	plugin := policyTestPlugin(nil, nil, true)
-	plugin.loggingHeaders = &[]string{"x-tenant-*"}
+	plugin.loggingHeaders = func() []string { return []string{"x-tenant-*"} }
 	entry := run(t, plugin, false)
 	require.Equal(t, wantMetadata, entry.MetadataParsed, "the configured pattern, the dimension, and the key's metadata merged after governance (its team wins over the caller's label)")
 	require.Equal(t, wantMatched, entry.RequestHeadersParsed, "only the headers the route matched on, with the value that selected the route, the credential redacted")
 	require.NotEqual(t, "tvly-secret", entry.RequestHeadersParsed["x-api-key"])
 
 	plugin = policyTestPlugin(nil, nil, true)
-	plugin.loggingHeaders = &[]string{"x-tenant-*"}
+	plugin.loggingHeaders = func() []string { return []string{"x-tenant-*"} }
 	entry = run(t, plugin, true)
 	require.True(t, entry.ContentHidden)
 	require.Nil(t, entry.RequestBody, "content logging off drops the bodies")

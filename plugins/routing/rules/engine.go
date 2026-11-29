@@ -93,11 +93,13 @@ type Engine struct {
 	rules         *Store
 	governance    GovernanceStore
 	logger        schemas.Logger
-	chainMaxDepth *int // pointer to live config value; changes are reflected immediately
+	chainMaxDepth func() int // read on every chained evaluation, so a settings change applies at once
 }
 
-// NewEngine creates a new Engine
-func NewEngine(rules *Store, governanceStore GovernanceStore, logger schemas.Logger, chainMaxDepth *int) (*Engine, error) {
+// NewEngine creates a new Engine. chainMaxDepth reports the most times a chain_rule may re-enter
+// evaluation; it is read on every chained evaluation and must report a positive depth when the
+// engine is created.
+func NewEngine(rules *Store, governanceStore GovernanceStore, logger schemas.Logger, chainMaxDepth func() int) (*Engine, error) {
 	if rules == nil {
 		return nil, fmt.Errorf("rule store cannot be nil")
 	}
@@ -110,7 +112,7 @@ func NewEngine(rules *Store, governanceStore GovernanceStore, logger schemas.Log
 	if chainMaxDepth == nil {
 		return nil, fmt.Errorf("chainMaxDepth cannot be nil")
 	}
-	if *chainMaxDepth <= 0 {
+	if chainMaxDepth() <= 0 {
 		return nil, fmt.Errorf("chainMaxDepth must be greater than 0")
 	}
 
@@ -177,7 +179,7 @@ func (re *Engine) EvaluateRoutingRules(ctx *schemas.BifrostContext, routingCtx *
 
 	for chainStep := 0; ; chainStep++ {
 		// TERMINATION 4: Chain exceeded configured max depth.
-		maxDepth := *re.chainMaxDepth
+		maxDepth := re.chainMaxDepth()
 		if chainStep >= maxDepth {
 			re.logger.Warn("[Engine] Routing rule chain exceeded max depth (%d), stopping", maxDepth)
 			ctx.AppendRoutingEngineLog(schemas.RoutingEngineRoutingRule, schemas.LogLevelWarn, fmt.Sprintf("Chain exceeded max depth (%d) at step %d, stopping. Final resolved: provider=%s, model=%s", maxDepth, chainStep, currentProvider, currentModel))

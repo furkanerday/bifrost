@@ -1922,7 +1922,7 @@ func newGateway(t *testing.T, u *gwUpstream, setup gwSetup) *gateway {
 		}
 	}
 	config := providerStore(t, providers, setup.keys)
-	config.ClientConfig = &configstore.ClientConfig{AllowDirectKeys: setup.allowDirectKeys}
+	config.boot = &bootConfig{client: &configstore.ClientConfig{AllowDirectKeys: setup.allowDirectKeys}}
 	storeGovernance(t, config, setup.governance)
 	governancePlugin, err := governance.Init(ctx, &governance.Config{}, logger, nil, config.LiveStore, setup.catalog, nil)
 	if err != nil {

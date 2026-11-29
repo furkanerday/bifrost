@@ -174,7 +174,7 @@ func TestPostLLMHookNoPendingMergesLoadBalancerMetadata(t *testing.T) {
 func TestCaptureLoggingHeadersDropsLoadBalancerKeys(t *testing.T) {
 	prefix := schemas.LoadBalancerMetadataPrefix
 	loggingHeaders := []string{prefix + "*"}
-	plugin := &LoggerPlugin{loggingHeaders: &loggingHeaders}
+	plugin := &LoggerPlugin{loggingHeaders: func() []string { return loggingHeaders }}
 
 	ctx := schemas.NewBifrostContext(context.Background(), schemas.NoDeadline)
 	ctx.SetValue(schemas.BifrostContextKeyRequestHeaders, map[string]string{

@@ -174,7 +174,7 @@ func TestPassthroughLogSkipsParsingWithoutContentLogging(t *testing.T) {
 		setup    func(*schemas.BifrostContext)
 		afterPre func(*schemas.BifrostContext)
 	}{
-		{name: "static flag", cfg: &Config{DisableContentLogging: new(true)}},
+		{name: "static flag", cfg: &Config{DisableContentLogging: func() bool { return true }}},
 		{name: "virtual key stamped after PreLLMHook", cfg: &Config{}, afterPre: func(ctx *schemas.BifrostContext) {
 			ctx.SetValue(schemas.BifrostContextKeyGovernanceDisableContentLogging, true)
 		}},

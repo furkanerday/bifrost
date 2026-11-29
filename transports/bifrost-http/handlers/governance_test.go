@@ -62,14 +62,13 @@ func (m *mockConfigStoreForVK) GetVirtualKeys(_ context.Context) ([]configstoreT
 
 type mockRotateConfigStore struct {
 	configstore.ConfigStore
-	virtualKeys     map[string]*configstoreTables.TableVirtualKey
-	modelConfigs    map[string]*configstoreTables.TableModelConfig
-	clientConfig    *configstore.ClientConfig
-	clientConfigErr error
-	updates         int
-	updateErr       error
-	revokedGrants   []string // "<bf_mode>:<bf_sub>" per grant-revocation call
-	revokeErr       error
+	virtualKeys   map[string]*configstoreTables.TableVirtualKey
+	modelConfigs  map[string]*configstoreTables.TableModelConfig
+	clientConfig  *configstore.ClientConfig // what settings returns; nil returns an empty value
+	updates       int
+	updateErr     error
+	revokedGrants []string // "<bf_mode>:<bf_sub>" per grant-revocation call
+	revokeErr     error
 }
 
 // ExecuteTransaction runs fn directly: the mock has no database, and its writes are
@@ -86,11 +85,18 @@ func (m *mockRotateConfigStore) RevokeOAuth2GrantsBySubject(_ context.Context, b
 	return 1, nil
 }
 
-func (m *mockRotateConfigStore) GetClientConfig(_ context.Context) (*configstore.ClientConfig, error) {
-	if m.clientConfigErr != nil {
-		return nil, m.clientConfigErr
+// settings is the client settings reader a rotation test hands its handler: clientConfig, or an
+// empty value, which sets no cooldown, when the test sets none.
+func (m *mockRotateConfigStore) settings() *configstore.ClientConfig {
+	if m.clientConfig == nil {
+		return &configstore.ClientConfig{}
 	}
-	return m.clientConfig, nil
+	return m.clientConfig
+}
+
+// testClientSettings returns a client settings reader that always returns cc.
+func testClientSettings(cc *configstore.ClientConfig) func() *configstore.ClientConfig {
+	return func() *configstore.ClientConfig { return cc }
 }
 
 func cloneTestVirtualKey(vk *configstoreTables.TableVirtualKey) *configstoreTables.TableVirtualKey {
@@ -1649,7 +1655,7 @@ func TestRotateVirtualKey_OnlyChangesValueAndReloads(t *testing.T) {
 		},
 	}
 	manager := &mockRotateGovernanceManager{store: store}
-	h := &GovernanceHandler{configStore: store, manager: manager}
+	h := &GovernanceHandler{configStore: store, manager: manager, clientSettings: store.settings}
 
 	ctx := &fasthttp.RequestCtx{}
 	ctx.SetUserValue("vk_id", "vk-1")
@@ -1720,7 +1726,7 @@ func TestRotateVirtualKey_CooldownStoresPreviousValue(t *testing.T) {
 		},
 	}
 	manager := &mockRotateGovernanceManager{store: store}
-	h := &GovernanceHandler{configStore: store, manager: manager}
+	h := &GovernanceHandler{configStore: store, manager: manager, clientSettings: store.settings}
 
 	ctx := &fasthttp.RequestCtx{}
 	ctx.SetUserValue("vk_id", "vk-1")
@@ -1768,10 +1774,10 @@ func TestRotateVirtualKey_ZeroCooldownClearsPreviousValue(t *testing.T) {
 				RotatedAt:              &rotatedEarlier,
 			},
 		},
-		// No client config row: cooldown resolves to 0 (immediate flip).
+		// No cooldown in the client settings: it resolves to 0 (immediate flip).
 	}
 	manager := &mockRotateGovernanceManager{store: store}
-	h := &GovernanceHandler{configStore: store, manager: manager}
+	h := &GovernanceHandler{configStore: store, manager: manager, clientSettings: store.settings}
 
 	ctx := &fasthttp.RequestCtx{}
 	ctx.SetUserValue("vk_id", "vk-1")
@@ -1799,7 +1805,7 @@ func TestRotateVirtualKey_ZeroCooldownClearsPreviousValue(t *testing.T) {
 func rotateWithDefaultCooldownStore(store *mockRotateConfigStore, t *testing.T) *configstoreTables.TableVirtualKey {
 	t.Helper()
 	manager := &mockRotateGovernanceManager{store: store}
-	h := &GovernanceHandler{configStore: store, manager: manager}
+	h := &GovernanceHandler{configStore: store, manager: manager, clientSettings: store.settings}
 
 	ctx := &fasthttp.RequestCtx{}
 	ctx.SetUserValue("vk_id", "vk-1")
@@ -1859,24 +1865,11 @@ func TestRotateVirtualKey_DefaultUnsetCooldownRevokesImmediately(t *testing.T) {
 }
 
 // TestRotateVirtualKey_NoClientConfigRevokesImmediately covers a brand-new
-// install with no persisted client config at all.
+// install, whose client settings set no cooldown at all.
 func TestRotateVirtualKey_NoClientConfigRevokesImmediately(t *testing.T) {
 	SetLogger(&mockLogger{})
 
 	store := &mockRotateConfigStore{virtualKeys: staleGraceVirtualKeys()}
-	rotateWithDefaultCooldownStore(store, t)
-}
-
-// TestRotateVirtualKey_ClientConfigErrorRevokesImmediately pins the fail-closed
-// direction: if the cooldown cannot be read, rotation still happens and the old
-// value dies immediately rather than being granted an unbounded grace window.
-func TestRotateVirtualKey_ClientConfigErrorRevokesImmediately(t *testing.T) {
-	SetLogger(&mockLogger{})
-
-	store := &mockRotateConfigStore{
-		virtualKeys:     staleGraceVirtualKeys(),
-		clientConfigErr: errors.New("config store unavailable"),
-	}
 	rotateWithDefaultCooldownStore(store, t)
 }
 
@@ -1890,7 +1883,7 @@ func TestRotateVirtualKeys_BulkDefaultCooldownRevokesImmediately(t *testing.T) {
 		clientConfig: &configstore.ClientConfig{LogRetentionDays: 30},
 	}
 	manager := &mockRotateGovernanceManager{store: store}
-	h := &GovernanceHandler{configStore: store, manager: manager}
+	h := &GovernanceHandler{configStore: store, manager: manager, clientSettings: store.settings}
 
 	ctx := &fasthttp.RequestCtx{}
 	ctx.Request.SetBody([]byte(`{"ids":["vk-1"]}`))
@@ -1910,7 +1903,7 @@ func TestRotateVirtualKey_NotFound(t *testing.T) {
 
 	store := &mockRotateConfigStore{virtualKeys: map[string]*configstoreTables.TableVirtualKey{}}
 	manager := &mockRotateGovernanceManager{store: store}
-	h := &GovernanceHandler{configStore: store, manager: manager}
+	h := &GovernanceHandler{configStore: store, manager: manager, clientSettings: store.settings}
 
 	ctx := &fasthttp.RequestCtx{}
 	ctx.SetUserValue("vk_id", "missing")
@@ -1938,7 +1931,7 @@ func TestRotateVirtualKey_UpdateFailureDoesNotReload(t *testing.T) {
 		updateErr: errors.New("database unavailable"),
 	}
 	manager := &mockRotateGovernanceManager{store: store}
-	h := &GovernanceHandler{configStore: store, manager: manager}
+	h := &GovernanceHandler{configStore: store, manager: manager, clientSettings: store.settings}
 
 	ctx := &fasthttp.RequestCtx{}
 	ctx.SetUserValue("vk_id", "vk-1")
@@ -1965,7 +1958,7 @@ func TestRotateVirtualKey_ReloadFailureStillReturnsNewValue(t *testing.T) {
 		},
 	}
 	manager := &mockRotateGovernanceManager{store: store, reloadErr: errors.New("reload failed")}
-	h := &GovernanceHandler{configStore: store, manager: manager}
+	h := &GovernanceHandler{configStore: store, manager: manager, clientSettings: store.settings}
 
 	ctx := &fasthttp.RequestCtx{}
 	ctx.SetUserValue("vk_id", "vk-1")
@@ -2009,7 +2002,7 @@ func TestRotateVirtualKey_ReloadFailureReturnsPlaintext(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("create model config: %v", err)
 	}
-	h := &GovernanceHandler{configStore: store, manager: &mockRotateGovernanceManager{reloadErr: errors.New("reload failed")}}
+	h := &GovernanceHandler{configStore: store, manager: &mockRotateGovernanceManager{reloadErr: errors.New("reload failed")}, clientSettings: testClientSettings(&configstore.ClientConfig{})}
 
 	ctx := newTestRequestCtx("")
 	ctx.SetUserValue("vk_id", "vk-enc")
@@ -2052,7 +2045,7 @@ func TestRotateVirtualKeys_ReloadFailureCountsAsRotated(t *testing.T) {
 		},
 	}
 	manager := &mockRotateGovernanceManager{store: store, reloadErr: errors.New("reload failed")}
-	h := &GovernanceHandler{configStore: store, manager: manager}
+	h := &GovernanceHandler{configStore: store, manager: manager, clientSettings: store.settings}
 
 	ctx := &fasthttp.RequestCtx{}
 	ctx.Request.SetBody([]byte(`{"ids":["vk-1"]}`))
@@ -2088,7 +2081,7 @@ func TestRotateVirtualKeys_PartialSuccess(t *testing.T) {
 		},
 	}
 	manager := &mockRotateGovernanceManager{store: store}
-	h := &GovernanceHandler{configStore: store, manager: manager}
+	h := &GovernanceHandler{configStore: store, manager: manager, clientSettings: store.settings}
 
 	ctx := &fasthttp.RequestCtx{}
 	ctx.Request.SetBodyString(`{"ids":["vk-1","missing","vk-2","vk-1"]}`)
@@ -2144,7 +2137,7 @@ func TestRotateVirtualKeys_RejectsInvalidRequests(t *testing.T) {
 				},
 			}
 			manager := &mockRotateGovernanceManager{store: store}
-			h := &GovernanceHandler{configStore: store, manager: manager}
+			h := &GovernanceHandler{configStore: store, manager: manager, clientSettings: store.settings}
 
 			ctx := &fasthttp.RequestCtx{}
 			ctx.Request.SetBodyString(tt.body)
@@ -2177,7 +2170,7 @@ func TestRotateVirtualKeys_TrimsAndDeduplicatesIDs(t *testing.T) {
 		},
 	}
 	manager := &mockRotateGovernanceManager{store: store}
-	h := &GovernanceHandler{configStore: store, manager: manager}
+	h := &GovernanceHandler{configStore: store, manager: manager, clientSettings: store.settings}
 
 	ctx := &fasthttp.RequestCtx{}
 	ctx.Request.SetBodyString(`{"ids":[" vk-1 ","vk-1","vk-2"]}`)
@@ -2200,7 +2193,7 @@ func TestRotateVirtualKeys_AllFailuresReturnsServerError(t *testing.T) {
 
 	store := &mockRotateConfigStore{virtualKeys: map[string]*configstoreTables.TableVirtualKey{}}
 	manager := &mockRotateGovernanceManager{store: store}
-	h := &GovernanceHandler{configStore: store, manager: manager}
+	h := &GovernanceHandler{configStore: store, manager: manager, clientSettings: store.settings}
 
 	ctx := &fasthttp.RequestCtx{}
 	ctx.Request.SetBodyString(`{"ids":["missing-1","missing-2"]}`)
@@ -5388,9 +5381,9 @@ type expiryCleanupTestStore struct {
 	configstore.ConfigStore
 	keys    map[string]*configstoreTables.TableVirtualKey
 	listErr error
-	// deleteExpiredByDefault is the client-wide delete_expired_virtual_keys setting.
+	// deleteExpiredByDefault is the client-wide delete_expired_virtual_keys setting the
+	// handler's settings reader returns.
 	deleteExpiredByDefault bool
-	clientConfigErr        error
 	// scanOverride, when set, replaces the scan result so a test can present a
 	// stale candidate list.
 	scanOverride []configstoreTables.TableVirtualKey
@@ -5401,11 +5394,10 @@ type expiryCleanupTestStore struct {
 	inFlight   *configstoreTables.TableSidekiqJob
 }
 
-func (s *expiryCleanupTestStore) GetClientConfig(_ context.Context) (*configstore.ClientConfig, error) {
-	if s.clientConfigErr != nil {
-		return nil, s.clientConfigErr
-	}
-	return &configstore.ClientConfig{DeleteExpiredVirtualKeys: s.deleteExpiredByDefault}, nil
+// settings is the client settings reader the cleanup tests hand their handler, carrying
+// deleteExpiredByDefault.
+func (s *expiryCleanupTestStore) settings() *configstore.ClientConfig {
+	return &configstore.ClientConfig{DeleteExpiredVirtualKeys: s.deleteExpiredByDefault}
 }
 
 func (s *expiryCleanupTestStore) ListExpiredVirtualKeysForDeletion(_ context.Context, now time.Time, includeUnset bool) ([]configstoreTables.TableVirtualKey, error) {
@@ -5491,9 +5483,10 @@ func newExpiryCleanupHandler(now time.Time, keys ...*configstoreTables.TableVirt
 	manager := &expiryCleanupTestManager{}
 	published := &[]schemas.NotificationInput{}
 	h := &GovernanceHandler{
-		configStore: store,
-		manager:     manager,
-		now:         func() time.Time { return now },
+		configStore:    store,
+		manager:        manager,
+		clientSettings: store.settings,
+		now:            func() time.Time { return now },
 		notify: func(_ context.Context, input schemas.NotificationInput) (*schemas.Notification, error) {
 			*published = append(*published, input)
 			return &schemas.Notification{}, nil
@@ -5798,18 +5791,6 @@ func TestRunVKExpiryCleanupJob_ClientDefaultAppliesToUnsetKeys(t *testing.T) {
 	assert.Equal(t, []string{"vk-opt-in"}, store.deleted)
 	assert.Equal(t, []string{"vk-opt-in"}, manager.removed)
 	require.Len(t, *published, 1)
-}
-
-func TestRunVKExpiryCleanupJob_ClientConfigErrorFailsJob(t *testing.T) {
-	SetLogger(&mockLogger{})
-	now := time.Date(2026, 9, 24, 12, 0, 0, 0, time.UTC)
-	h, store, _, published := newExpiryCleanupHandler(now)
-	store.clientConfigErr = errors.New("db down")
-
-	_, err := h.runVKExpiryCleanupJob(context.Background(), configstoreTables.TableSidekiqJob{}, func(string) error { return nil })
-	require.Error(t, err)
-	assert.Empty(t, store.deleted)
-	assert.Empty(t, *published)
 }
 
 // TestVirtualKeyMetadataRoundTrip drives the handlers end to end: create stores metadata, an

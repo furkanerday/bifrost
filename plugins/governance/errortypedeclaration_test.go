@@ -57,9 +57,7 @@ func TestEveryRefusalDeclaresAnErrorType(t *testing.T) {
 // that is the only place it is built.
 func TestCredentialRequiredRefusalDeclaresAnErrorType(t *testing.T) {
 	plugin := newAccessTestPlugin(t, buildVKForMCPStamping([]string{"read_file"}), nil)
-	plugin.cfgMutex.Lock()
-	plugin.isVkMandatory = new(true)
-	plugin.cfgMutex.Unlock()
+	plugin.isVkMandatory = readerOf(true)
 
 	_, bifrostErr := plugin.Evaluate(emptyCtx(), &EvaluationRequest{
 		RequestType: schemas.ChatCompletionRequest,

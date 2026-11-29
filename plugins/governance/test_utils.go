@@ -310,6 +310,12 @@ func boolPtr(b bool) *bool {
 	return &b
 }
 
+// readerOf returns a settings reader that always reports v, for a Config field read on every
+// request.
+func readerOf[T any](v T) func() T {
+	return func() T { return v }
+}
+
 // Datasheet is fetched once per test binary run via sync.Once.
 var (
 	datasheetOnce      sync.Once

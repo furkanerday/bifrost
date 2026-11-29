@@ -722,7 +722,7 @@ func TestWarpChatGovernsTheDashboardCallerEndToEnd(t *testing.T) {
 	store, err := governance.NewLocalGovernanceStore(context.Background(), &mockLogger{}, nil, live, nil)
 	require.NoError(t, err)
 	isVkMandatory := false
-	plugin, err := governance.InitFromStore(context.Background(), &governance.Config{IsVkMandatory: &isVkMandatory},
+	plugin, err := governance.InitFromStore(context.Background(), &governance.Config{IsVkMandatory: func() bool { return isVkMandatory }},
 		&mockLogger{}, store, nil, nil, nil, live)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, plugin.Cleanup()) })
@@ -1474,7 +1474,7 @@ func TestWarpChatPresentsWarpVirtualKeyForACallerWithNoIdentity(t *testing.T) {
 	store, err := governance.NewLocalGovernanceStore(context.Background(), &mockLogger{}, nil, live, nil)
 	require.NoError(t, err)
 	isVkMandatory := true
-	plugin, err := governance.InitFromStore(context.Background(), &governance.Config{IsVkMandatory: &isVkMandatory},
+	plugin, err := governance.InitFromStore(context.Background(), &governance.Config{IsVkMandatory: func() bool { return isVkMandatory }},
 		&mockLogger{}, store, nil, nil, nil, live)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, plugin.Cleanup()) })

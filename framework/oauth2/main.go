@@ -72,7 +72,7 @@ type OAuth2Provider struct {
 	refreshLocks *configstore.DistributedLockManager
 	bindGroup    singleflight.Group // one authorization server check per oauth config at a time
 
-	// tempTokens, when non-nil and enabled in client config, is used by
+	// tempTokens, when non-nil and enabled by tempTokenAuthEnabled, is used by
 	// InitiateUserOAuthFlow to mint a short-lived mcp_auth temp token and
 	// embed it in the returned auth-page URL as a fragment. Optional — when
 	// nil or disabled, the URL is returned without a fragment and the page
@@ -83,6 +83,10 @@ type OAuth2Provider struct {
 	// RevokeToken's database I/O. Sharing p.mu would stall flow init/cleanup
 	// reads behind unrelated revoke traffic.
 	tempTokens atomic.Pointer[temptoken.Service]
+
+	// tempTokenAuthEnabled reads the MCP temp-token auth setting from the gateway's client
+	// settings on each call; nil reads it as off.
+	tempTokenAuthEnabled func() bool
 
 	clientMetadataPaths  atomic.Pointer[clientMetadataPaths]                           // set once at startup; see SetClientMetadataDocumentPaths
 	hostedClientMetadata atomic.Pointer[func() string]                                 // see SetHostedClientMetadataDocumentURL
@@ -125,8 +129,9 @@ type OAuth2Provider struct {
 }
 
 // NewOAuth2Provider creates an OAuth provider, with its token and ID-JAG caches in live, which is
-// required.
-func NewOAuth2Provider(configStore configstore.ConfigStore, live *livestore.Store, logger schemas.Logger) (*OAuth2Provider, error) {
+// required. tempTokenAuthEnabled reads the MCP temp-token auth setting from the gateway's client
+// settings, so a change applies to the next flow; nil reads it as off.
+func NewOAuth2Provider(configStore configstore.ConfigStore, live *livestore.Store, tempTokenAuthEnabled func() bool, logger schemas.Logger) (*OAuth2Provider, error) {
 	if live == nil {
 		return nil, fmt.Errorf("oauth2: %w", livestore.ErrNoLiveStore)
 	}
@@ -146,7 +151,7 @@ func NewOAuth2Provider(configStore configstore.ConfigStore, live *livestore.Stor
 	if err != nil {
 		return nil, err
 	}
-	p := &OAuth2Provider{configStore: configStore, retryBaseDelay: time.Second, userTokens: tokens, idjagGrants: grants, resourceEndpoints: endpoints}
+	p := &OAuth2Provider{configStore: configStore, tempTokenAuthEnabled: tempTokenAuthEnabled, retryBaseDelay: time.Second, userTokens: tokens, idjagGrants: grants, resourceEndpoints: endpoints}
 	if configStore != nil {
 		p.refreshLocks = configstore.NewDistributedLockManager(
 			configStore,
@@ -176,17 +181,10 @@ func (p *OAuth2Provider) tempTokenService() *temptoken.Service {
 	return p.tempTokens.Load()
 }
 
-// mcpTempTokenAuthEnabled reports whether MCP per-user OAuth links may include temp-token auth.
-func (p *OAuth2Provider) mcpTempTokenAuthEnabled(ctx context.Context) bool {
-	if p.configStore == nil {
-		return false
-	}
-	clientConfig, err := p.configStore.GetClientConfig(ctx)
-	if err != nil {
-		logger.Warn("Failed to read MCP temp-token auth setting: %v", err)
-		return false
-	}
-	return clientConfig != nil && clientConfig.MCPEnableTempTokenAuth
+// mcpTempTokenAuthEnabled reports whether MCP per-user OAuth links may include temp-token auth,
+// read through the provider's settings reader; with none it is off.
+func (p *OAuth2Provider) mcpTempTokenAuthEnabled() bool {
+	return p.tempTokenAuthEnabled != nil && p.tempTokenAuthEnabled()
 }
 
 // cleanupFlow deletes the flow row and any temp tokens minted for it. Called
@@ -1820,7 +1818,7 @@ func (p *OAuth2Provider) InitiateUserOAuthFlow(ctx context.Context, oauthConfigI
 	// from an authenticated dashboard session (the MCP client reauthorize
 	// endpoint), never a shareable magic link, there is no
 	// caller-without-a-session case to support here, unlike vk/session-mode.
-	if svc := p.tempTokenService(); svc != nil && p.mcpTempTokenAuthEnabled(ctx) && flowMode != schemas.MCPAuthModeUser && flowMode != schemas.MCPAuthModeAdmin {
+	if svc := p.tempTokenService(); svc != nil && p.mcpTempTokenAuthEnabled() && flowMode != schemas.MCPAuthModeUser && flowMode != schemas.MCPAuthModeAdmin {
 		ttl := time.Until(expiresAt)
 		if ttl > 0 {
 			plaintext, mintErr := svc.Mint(ctx, temptoken.MCPAuthScopeName, sessionID, ttl)
