@@ -386,8 +386,9 @@ type failingProxyReloadManager struct {
 	stubConfigManager
 }
 
-func (failingProxyReloadManager) ReloadProxyConfig(context.Context, *configstoreTables.GlobalProxyConfig) error {
-	return errors.New("reload failed")
+// ReloadProxyConfig fails as a re-read that still fails after its retries does.
+func (failingProxyReloadManager) ReloadProxyConfig(context.Context, ...livestore.RefreshOption) error {
+	return &lib.SavedNotAppliedError{Err: errors.New("reload failed")}
 }
 
 // TestAuditChange_ProxyConfigRecordedWhenReloadFails pins that a saved proxy
@@ -2162,33 +2163,9 @@ func TestCommitPoint_PluginCreate(t *testing.T) {
 	}
 }
 
-// proxyReadBackFailOnceStore commits proxy config writes and fails the first read after one.
-type proxyReadBackFailOnceStore struct {
-	configstore.ConfigStore
-	committed, failed bool
-}
-
-// UpdateProxyConfig commits the config and arms the failing read.
-func (s *proxyReadBackFailOnceStore) UpdateProxyConfig(ctx context.Context, config *configstoreTables.GlobalProxyConfig) error {
-	if err := s.ConfigStore.UpdateProxyConfig(ctx, config); err != nil {
-		return err
-	}
-	s.committed = true
-	return nil
-}
-
-// GetProxyConfig fails the first read after the write once, as a database that drops one query does.
-func (s *proxyReadBackFailOnceStore) GetProxyConfig(ctx context.Context) (*configstoreTables.GlobalProxyConfig, error) {
-	if s.committed && !s.failed {
-		s.failed = true
-		return nil, errCommitPointInjected
-	}
-	return s.ConfigStore.GetProxyConfig(ctx)
-}
-
 // TestCommitPoint_ReadBacksRetryAReadThatFailsOnce checks that a write whose read-back of the row it
 // committed fails once reads it again and answers as when the first read succeeds: a skill update or
-// version shift, a plugin create or update, and a proxy config save.
+// version shift, and a plugin create or update.
 func TestCommitPoint_ReadBacksRetryAReadThatFailsOnce(t *testing.T) {
 	SetLogger(&mockLogger{})
 	params := map[string]string{"id": "sk-1"}
@@ -2233,13 +2210,6 @@ func TestCommitPoint_ReadBacksRetryAReadThatFailsOnce(t *testing.T) {
 			ctx.Request.Header.SetMethod("PUT")
 			ctx.SetUserValue("name", "otel")
 			h.updatePlugin(ctx)
-			return ctx
-		}, fasthttp.StatusOK},
-		{"proxy config save", func(t *testing.T) *fasthttp.RequestCtx {
-			store := &proxyReadBackFailOnceStore{ConfigStore: setupPricingOverrideHandlerStore(t)}
-			h := &ConfigHandler{store: &lib.Config{ConfigStore: store}, manager: stubConfigManager{}, pluginManager: noopPluginManager{}}
-			ctx := newTestRequestCtx(`{"enabled":false,"type":"http","url":"http://proxy.example:8080"}`)
-			h.updateProxyConfig(ctx)
 			return ctx
 		}, fasthttp.StatusOK},
 	} {
@@ -2339,12 +2309,13 @@ func (flushFailingStore) FlushSessions(context.Context) error {
 	return errCommitPointInjected
 }
 
-// authWriteFailingManager fails every auth config write.
-type authWriteFailingManager struct {
-	stubConfigManager
+// authWriteFailingStore fails every auth config write; the rest goes to the real store.
+type authWriteFailingStore struct {
+	configstore.ConfigStore
 }
 
-func (authWriteFailingManager) UpdateAuthConfig(context.Context, *configstore.AuthConfig) error {
+// UpdateAuthConfig fails with the injected error.
+func (authWriteFailingStore) UpdateAuthConfig(context.Context, *configstore.AuthConfig) error {
 	return errCommitPointInjected
 }
 
@@ -2407,7 +2378,8 @@ func TestCommitPoint_FrameworkConfigRecordedWhenAuthWriteFails(t *testing.T) {
 	store := newRealOAuth2Store(t)
 	seedStoredAdmin(t, store, "Current-Pass-1234!")
 	cfg := newTestOAuth2Config(t, store, configstoreTables.MCPServerAuthModeHeaders, false)
-	h := &ConfigHandler{store: cfg, manager: authWriteFailingManager{}, pluginManager: noopPluginManager{}}
+	cfg.ConfigStore = authWriteFailingStore{store}
+	h := &ConfigHandler{store: cfg, manager: stubConfigManager{}, pluginManager: noopPluginManager{}}
 
 	ctx := putConfigCtx(`{"client_config":{"log_retention_days":7},"framework_config":{"pricing_sync_interval":7200},"auth_config":{"is_enabled":true,"admin_username":"admin","admin_password":"Replacement-Pass-5678!"}}`)
 	h.updateConfig(ctx)

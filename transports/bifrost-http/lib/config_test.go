@@ -657,7 +657,7 @@ func TestLoadConfig_InferenceAuthSetupFailures(t *testing.T) {
 	for _, failure := range []string{"read auth", "write client", "write auth", "missing password"} {
 		t.Run(failure, func(t *testing.T) {
 			store := NewMockConfigStore()
-			cfg := &Config{ConfigStore: inferenceAuthFailingStore{store, failure}}
+			cfg := &Config{ConfigStore: inferenceAuthFailingStore{store, failure}, boot: &bootConfig{}}
 			var data ConfigData
 			require.NoError(t, json.Unmarshal([]byte(`{"auth_config":{"is_enabled":true,"admin_username":"admin","admin_password":"StrongPassword1!"}}`), &data))
 			if failure == "missing password" {

@@ -2,7 +2,6 @@ package lib
 
 import (
 	"context"
-	"errors"
 	"testing"
 
 	"github.com/maximhq/bifrost/core/schemas"
@@ -12,7 +11,6 @@ import (
 	"github.com/maximhq/bifrost/framework/modelcatalog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"gorm.io/gorm"
 )
 
 // settingsStore returns a Config whose live store, loaded without a database, holds the boot
@@ -53,9 +51,9 @@ func TestSettingsAccessorsReadTheLiveStoreRecords(t *testing.T) {
 
 // TestSettingsAccessorsReturnTheDefaultsWithoutARecord checks that a kind with no record reads its
 // package default: DefaultClientConfig's values, the framework defaults, and no proxy, auth or
-// complexity settings. A Config with no live store reads the same defaults.
+// complexity settings.
 func TestSettingsAccessorsReturnTheDefaultsWithoutARecord(t *testing.T) {
-	for name, c := range map[string]*Config{"empty live store": settingsStore(t, &bootConfig{}), "no live store": {}} {
+	for name, c := range map[string]*Config{"empty live store": settingsStore(t, &bootConfig{})} {
 		client := c.ClientSettings()
 		require.NotNil(t, client, name)
 		assert.Equal(t, DefaultClientConfig.EnforceAuthOnInference, client.EnforceAuthOnInference, name)
@@ -70,30 +68,33 @@ func TestSettingsAccessorsReturnTheDefaultsWithoutARecord(t *testing.T) {
 	}
 }
 
-// TestSettingsAccessorsReadTheBootSettingsUntilTheLoad checks that before the live store holds a
-// record, as in LoadConfig's early steps, the accessors return the settings LoadConfig is
-// assembling, and that the loaded record wins once there is one.
+// TestSettingsAccessorsReadTheBootSettingsUntilTheLoad checks that while LoadConfig runs, before
+// its live store is attached and while it is not loaded yet, the accessors return the settings
+// LoadConfig is assembling, and that once the store is loaded and the boot struct dropped they
+// read the records, a kind with none reading its default.
 func TestSettingsAccessorsReadTheBootSettingsUntilTheLoad(t *testing.T) {
+	boot := &bootConfig{client: &configstore.ClientConfig{LogRetentionDays: 9}, proxy: &configstoreTables.GlobalProxyConfig{URL: "http://boot-proxy:3128"}}
+	c := &Config{boot: boot}
+	assert.Same(t, boot.client, c.ClientSettings(), "no live store yet: the boot settings")
+
 	live, err := livestore.New()
 	require.NoError(t, err)
 	t.Cleanup(live.Close)
-	boot := &bootConfig{client: &configstore.ClientConfig{LogRetentionDays: 9}, proxy: &configstoreTables.GlobalProxyConfig{URL: "http://boot-proxy:3128"}}
-	c := &Config{boot: boot}
 	require.NoError(t, c.AttachLiveStore(live))
-
 	assert.Same(t, boot.client, c.ClientSettings(), "attached but not loaded: the boot settings")
 	assert.Same(t, boot.proxy, c.GlobalProxyConfig())
 
 	loaded := &configstore.ClientConfig{LogRetentionDays: 30}
 	require.NoError(t, live.LoadRecords(context.Background(), []livestore.Record{livestore.Rec(live.Collections.ClientSettings, loaded)}))
-	assert.Same(t, loaded, c.ClientSettings(), "the loaded record wins over the boot settings")
-	assert.Same(t, boot.proxy, c.GlobalProxyConfig(), "a kind the load left without a record still reads the boot settings until they are dropped")
+	c.boot = nil
+	assert.Same(t, loaded, c.ClientSettings(), "loaded: the record")
+	assert.Nil(t, c.GlobalProxyConfig(), "a kind the load left without a record reads its default")
 }
 
 // TestSettingsRecordsFollowAWrite checks that refreshing a settings kind after its rows are written
 // brings the new values into the record and the accessor, that the header matcher is rebuilt from
-// the refreshed client settings, that a missing client row keeps the previous record and reports
-// it, and that the framework settings follow their row.
+// the refreshed client settings, that a read that keeps failing leaves the previous record and
+// reports a saved-but-not-applied error, and that the framework settings follow their row.
 func TestSettingsRecordsFollowAWrite(t *testing.T) {
 	ctx := context.Background()
 	c := providerStore(t, nil, nil)
@@ -111,11 +112,15 @@ func TestSettingsRecordsFollowAWrite(t *testing.T) {
 	assert.False(t, c.GetHeaderMatcher().ShouldAllow("x-tenant"), "the matcher follows the refreshed header filter")
 
 	before := c.ClientSettings()
-	require.NoError(t, c.ConfigStore.DB().Session(&gorm.Session{AllowGlobalUpdate: true}).Delete(&configstoreTables.TableClientConfig{}).Error)
-	err := c.RefreshClientSettings(ctx)
-	_, missing := errors.AsType[*livestore.MissingError](err)
-	require.True(t, missing, "a missing client row is reported: %v", err)
-	assert.Same(t, before, c.ClientSettings(), "a missing client row keeps the previous record")
+	reads := &failingReads{}
+	reads.install(t, c.ConfigStore.DB(), "config_client")
+	require.NoError(t, c.ConfigStore.UpdateClientConfig(ctx, &configstore.ClientConfig{LogRetentionDays: 3}))
+	reads.on.Store(true)
+	err := c.RefreshClientSettings(ctx, livestore.RetryErrors(1, 0))
+	reads.on.Store(false)
+	require.True(t, IsSavedNotApplied(err), "a read that keeps failing is saved but not applied: %v", err)
+	assert.Same(t, before, c.ClientSettings(), "a failed read keeps the previous record")
+	assert.False(t, c.GetHeaderMatcher().ShouldAllow("x-tenant"), "and the matcher built from it")
 
 	pricingURL := "https://pricing.example.com/datasheet.json"
 	require.NoError(t, c.ConfigStore.UpdateFrameworkConfig(ctx, &configstoreTables.TableFrameworkConfig{PricingURL: &pricingURL}))

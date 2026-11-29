@@ -124,6 +124,16 @@ reviews:
           request path any other way (a collection Get, a config store read), a write that changes a value an accessor
           returned, and a plugin config or framework package that takes a pointer into settings or reads the config
           store instead of a reader function (func() bool, func() []string, func() int) the host fills from the accessor.
+        - A settings write saves the rows, then its manager reload (ReloadClientConfigFromConfigStore, UpdateSyncConfig,
+          ReloadProxyConfig, ReloadAuthConfig, ReloadComplexityAnalyzerConfig) re-reads the record through
+          lib.RefreshLiveStore and applies the runtime (header matcher, HTTP client factories, auth middleware, routing
+          plugin, tool manager, refreshers) from the record. Flag a setting applied to the runtime from the request or
+          before its row commits, a manager reload that takes the new value as a parameter, a failed re-read answered with
+          anything but handlers.SendReloadFailure or a 2xx, and a lib.Config built without a live store outside
+          LoadConfig. Two allowed exceptions are applied from the committed value when the re-read fails: a host removed
+          from mcp_oauth_private_allowlist, and the auth settings (ReloadAuthConfig takes the ones just saved and the save
+          answers as a success). The model catalog download a framework settings save starts is not
+          a step of the save: its failure is logged and the next sync retries it.
         - Records hold only what their loader fills: flag a record type reused with fields its loader never sets, and
           settings and provider keys merged back into one value (functions that need keys take them as a parameter).
         - UniqueIndex only where the database also keeps the key unique.
@@ -154,8 +164,8 @@ reviews:
         - A committed write is never rolled back because only its re-read failed; it answers handlers.SendReloadFailure.
           A row a reload reads before its refresh, and a row a handler reads back after its write to answer, are read with
           retries (lib.ReadDBRowWithRetries); a failed read-back is answered through sendReadBackFailure (a row gone or
-          unreadable gets the route's own 404 or 409, any other failure the same 500), except the skill, plugin and proxy
-          config saves, which keep their own answer; steps after the commit (usage reset, calendar
+          unreadable gets the route's own 404 or 409, any other failure the same 500), except the skill and plugin saves,
+          which keep their own answer; steps after the commit (usage reset, calendar
           adoption, pricing reload) answer the same 500; a step after the commit that is a further write of its own, not
           memory following the write (a client update's virtual key MCP configs), answers its own 500 naming what failed;
           a once-shown value (rotated key, webhook secret) answers 2xx with the value and loaded: false, and a bulk

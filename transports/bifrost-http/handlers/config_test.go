@@ -28,6 +28,7 @@ import (
 	"github.com/maximhq/bifrost/framework/configstore"
 	configtables "github.com/maximhq/bifrost/framework/configstore/tables"
 	"github.com/maximhq/bifrost/framework/encrypt"
+	"github.com/maximhq/bifrost/framework/livestore"
 	"github.com/maximhq/bifrost/framework/modelcatalog"
 	"github.com/maximhq/bifrost/framework/oauth2"
 	"github.com/maximhq/bifrost/plugins/compat"
@@ -184,10 +185,8 @@ func TestUpdateConfig_InferenceAuthStoreFailures(t *testing.T) {
 	}
 }
 
+// ValidateSetupToken reports the setup token check the test configured.
 func (m setupConfigManager) ValidateSetupToken(string) bool { return m.validToken }
-func (m setupConfigManager) UpdateAuthConfig(ctx context.Context, auth *configstore.AuthConfig) error {
-	return m.store.UpdateAuthConfig(ctx, auth)
-}
 
 func TestUpdateConfig_InferenceAuthSetup(t *testing.T) {
 	SetLogger(&mockLogger{})
@@ -1133,8 +1132,9 @@ func TestUpdateConfig_MCPOAuthPrivateAllowlist(t *testing.T) {
 // error would.
 type failingReloadConfigManager struct{ stubConfigManager }
 
-func (failingReloadConfigManager) ReloadClientConfigFromConfigStore(context.Context) error {
-	return errors.New("config store read failed")
+// ReloadClientConfigFromConfigStore fails as a re-read that still fails after its retries does.
+func (failingReloadConfigManager) ReloadClientConfigFromConfigStore(context.Context, ...livestore.RefreshOption) error {
+	return &lib.SavedNotAppliedError{Err: errors.New("config store read failed")}
 }
 
 // TestUpdateConfig_MCPOAuthPrivateAllowlistRemovalSurvivesFailedReload pins
@@ -1701,16 +1701,12 @@ func TestUpdateProxyConfig_RejectsLinkLocalURL(t *testing.T) {
 	}
 }
 
-// authConfigTestManager persists auth config to the real store and matches setup tokens
-// against one fixed value, so updateConfig's credential gates can be exercised end to end.
+// authConfigTestManager matches setup tokens against one fixed value, so updateConfig's
+// credential gates can be exercised end to end; the handler writes the auth rows itself.
 type authConfigTestManager struct {
 	stubConfigManager
 	store      configstore.ConfigStore
 	setupToken string
-}
-
-func (m authConfigTestManager) UpdateAuthConfig(ctx context.Context, c *configstore.AuthConfig) error {
-	return m.store.UpdateAuthConfig(ctx, c)
 }
 
 func (m authConfigTestManager) ValidateSetupToken(token string) bool {
@@ -1835,16 +1831,22 @@ func TestUpdateConfig_FirstAdminStillRequiresSetupToken(t *testing.T) {
 	}
 }
 
-// recordingToolManagerConfig records the code mode limits handed to the MCP hot reload.
+// recordingToolManagerConfig records the code mode limits each post-save reload hands to the MCP
+// tool manager, read from the re-read client settings record as the server's reload reads them.
 type recordingToolManagerConfig struct {
 	stubConfigManager
 	calls  int
 	limits *schemas.MCPCodeModeLimits
 }
 
-func (r *recordingToolManagerConfig) UpdateMCPToolManagerConfig(_ context.Context, _ int, _ int, _ string, _ bool, _ int, _ int, limits *schemas.MCPCodeModeLimits) error {
+// ReloadClientConfigFromConfigStore re-reads the client settings record, then records the code
+// mode limits it holds.
+func (r *recordingToolManagerConfig) ReloadClientConfigFromConfigStore(ctx context.Context, opts ...livestore.RefreshOption) error {
+	if err := r.stubConfigManager.ReloadClientConfigFromConfigStore(ctx, opts...); err != nil {
+		return err
+	}
 	r.calls++
-	r.limits = limits
+	r.limits = r.config.ClientSettings().MCPCodeModeLimits
 	return nil
 }
 
@@ -1878,14 +1880,12 @@ func TestUpdateConfig_MCPCodeModeLimits(t *testing.T) {
 	require.Equal(t, fasthttp.StatusOK, ctx.Response.StatusCode(), string(ctx.Response.Body()))
 	assert.Equal(t, limits, persisted(t), "limits must persist")
 	assert.Equal(t, limits, cfg.ClientSettings().MCPCodeModeLimits, "limits must apply in memory")
-	assert.Equal(t, limits, cfg.MCPConfig.ToolManagerConfig.CodeModeLimits, "the in-memory MCP config must carry the limits")
-	assert.Equal(t, limits, recorder.limits, "limits must be hot-reloaded")
+	assert.Equal(t, limits, recorder.limits, "limits must be hot-reloaded from the stored row")
 
-	calls := recorder.calls
 	ctx = save(t, "")
 	require.Equal(t, fasthttp.StatusOK, ctx.Response.StatusCode(), string(ctx.Response.Body()))
 	assert.Equal(t, limits, persisted(t), "an update that omits the limits must keep them")
-	assert.Equal(t, calls, recorder.calls, "an update that omits the limits must not reload")
+	assert.Equal(t, limits, recorder.limits, "an update that omits the limits keeps the stored ones running")
 
 	for _, invalid := range []string{`{"max_steps":-1}`, `{"max_nesting_depth":5000}`, `{"max_value_bytes":10}`} {
 		ctx = save(t, invalid)
@@ -1894,13 +1894,13 @@ func TestUpdateConfig_MCPCodeModeLimits(t *testing.T) {
 	}
 
 	// A save rejected after the MCP section must not have reloaded or published the limits.
-	calls = recorder.calls
+	calls := recorder.calls
 	ctx = putConfigCtx(`{"client_config":{"log_retention_days":0,"mcp_code_mode_limits":{"max_tool_calls":7}}}`)
 	h.updateConfig(ctx)
 	require.Equal(t, fasthttp.StatusBadRequest, ctx.Response.StatusCode(), string(ctx.Response.Body()))
 	assert.Equal(t, calls, recorder.calls, "a rejected save must not hot-reload the limits")
 	assert.Equal(t, limits, recorder.limits, "a rejected save must leave the runtime limits alone")
-	assert.Equal(t, limits, cfg.MCPConfig.ToolManagerConfig.CodeModeLimits, "a rejected save must leave the in-memory MCP config alone")
+	assert.Equal(t, limits, cfg.ClientSettings().MCPCodeModeLimits, "a rejected save must leave the client settings record alone")
 	assert.Equal(t, limits, persisted(t), "a rejected save must not persist")
 
 	ctx = save(t, `{}`)
@@ -2207,15 +2207,19 @@ func TestUpdateConfig_A2APrivateAllowlist(t *testing.T) {
 	assert.Empty(t, persistedAllowlist())
 }
 
-// proxyReloadRecorder records the global proxy config updateProxyConfig hands to the
-// runtime.
+// proxyReloadRecorder records the global proxy the reload after a proxy save hands to the
+// runtime: the re-read proxy settings record when it has a config.
 type proxyReloadRecorder struct {
 	stubConfigManager
 	reloaded *configtables.GlobalProxyConfig
 }
 
-func (r *proxyReloadRecorder) ReloadProxyConfig(_ context.Context, cfg *configtables.GlobalProxyConfig) error {
-	r.reloaded = cfg
+// ReloadProxyConfig re-reads the proxy settings record, then records the proxy it holds.
+func (r *proxyReloadRecorder) ReloadProxyConfig(ctx context.Context, opts ...livestore.RefreshOption) error {
+	if err := r.stubConfigManager.ReloadProxyConfig(ctx, opts...); err != nil || r.config == nil {
+		return err
+	}
+	r.reloaded = r.config.GlobalProxyConfig()
 	return nil
 }
 
@@ -2263,7 +2267,7 @@ func TestUpdateProxyConfig_ProxyTypes(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			store := newRealOAuth2Store(t)
 			cfg := newTestOAuth2Config(t, store, configtables.MCPServerAuthModeHeaders, false)
-			manager := &proxyReloadRecorder{}
+			manager := &proxyReloadRecorder{stubConfigManager: stubConfigManager{config: cfg}}
 			h := &ConfigHandler{store: cfg, manager: manager, pluginManager: noopPluginManager{}}
 
 			ctx := putConfigCtx(tc.body)

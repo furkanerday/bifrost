@@ -186,9 +186,13 @@ func loadBuiltinPlugin(ctx context.Context, name string, pluginConfig any, bifro
 			routingConfig = &routing.Config{}
 		}
 		// A reload decodes the stored plugin config, which cannot carry the reader of the chain
-		// depth setting, so it is set here when the caller leaves it unset.
+		// depth setting, so it is set here when the caller leaves it unset. The complexity analyzer
+		// starts from the complexity settings record unless the caller hands it settings of its own.
 		if routingConfig.ChainMaxDepth == nil {
 			routingConfig.ChainMaxDepth = func() int { return bifrostConfig.ClientSettings().RoutingChainMaxDepth }
+		}
+		if routingConfig.ComplexityAnalyzerConfig == nil {
+			routingConfig.ComplexityAnalyzerConfig = bifrostConfig.ComplexitySettings()
 		}
 		// Session complexity state uses the same shared session table as
 		// core session routing, and warm coordination its own shared table.
